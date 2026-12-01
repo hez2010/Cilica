@@ -1,0 +1,14 @@
+<Project InitialTargets="_InitializeTransitiveCilica">
+  <PropertyGroup Condition="'$(_CilicaTargetsImported)' != 'true'">
+    <_CilicaTransitive>true</_CilicaTransitive>
+  </PropertyGroup>
+  <Import Project="../build/Cilica.OptimizerTask.targets" Condition="'$(_CilicaTargetsImported)' != 'true'" />
+
+  <!-- A transitive import only reprocesses opted-in dependencies during NativeAOT publishing. -->
+  <Target Name="_InitializeTransitiveCilica" Condition="'@(PackageReference->WithMetadataValue('Identity', 'Cilica.OptimizerTask'))' != ''">
+    <PropertyGroup>
+      <_CilicaTransitive>false</_CilicaTransitive>
+      <RunCilica Condition="'$(Configuration)|$(RunCilica)' == 'Release|'">true</RunCilica>
+    </PropertyGroup>
+  </Target>
+</Project>

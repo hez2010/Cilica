@@ -41,6 +41,9 @@ static void RunOptimizer(OptimizerOptions options)
     var logger = new ConsoleLogger() { MinLevel = options.Verbosity };
 
     using var resolver = new ModuleResolver(logger) { SkipModuleInitializers = options.SkipModuleInitializers };
+    if (options.ReferenceList != null) {
+        resolver.AddAssemblyPaths(File.ReadLines(options.ReferenceList).Where(path => !string.IsNullOrWhiteSpace(path)));
+    }
     resolver.AddSearchPaths([Path.GetDirectoryName(Path.GetFullPath(options.InputPath))!]);
     resolver.AddSearchPaths(options.ResolverPaths);
 

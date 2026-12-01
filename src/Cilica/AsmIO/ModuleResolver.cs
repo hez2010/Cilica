@@ -14,6 +14,7 @@ public class ModuleResolver : IDisposable
     internal readonly Dictionary<string, TypeDefOrSpec> TypeCache = new();
 
     private string[] _searchPaths = [];
+    private readonly Dictionary<string, string> _assemblyPaths = new(StringComparer.OrdinalIgnoreCase);
     internal readonly ICompilationLogger? _logger;
     readonly Dictionary<string, ModuleDef> _paths = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     bool _disposed;
@@ -49,6 +50,23 @@ public class ModuleResolver : IDisposable
             string normPath = Path.GetFullPath(path).Replace('\\', '/');
             string implPath = Regex.Replace(normPath, @"(.+?\/)packs(\/Microsoft\.NETCore\.App)\.Ref(\/.+?)\/.+", "$1shared$2$3");
             return implPath != normPath && Directory.Exists(implPath) ? implPath : path;
+        }
+    }
+
+    /// <summary> Bind assembly names to exact files before loading any modules. </summary>
+    public void AddAssemblyPaths(IEnumerable<string> paths)
+    {
+        ThrowIfDisposed();
+        if (_cache.Count != 0) throw new InvalidOperationException("Assembly bindings must be configured before loading modules");
+
+        foreach (string path in paths) {
+            string fullPath = Path.GetFullPath(path);
+            string name = AssemblyName.GetAssemblyName(fullPath).Name!;
+            if (_assemblyPaths.TryGetValue(name, out string? previous) &&
+                !string.Equals(previous, fullPath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) {
+                throw new InvalidOperationException($"Conflicting assembly bindings for '{name}': '{previous}' and '{fullPath}'");
+            }
+            _assemblyPaths[name] = fullPath;
         }
     }
 
@@ -122,6 +140,8 @@ public class ModuleResolver : IDisposable
 
     protected virtual ModuleDef? ResolveImpl(string name)
     {
+        if (_assemblyPaths.TryGetValue(name, out string? boundPath)) return Load(boundPath);
+
         foreach (string basePath in _searchPaths) {
             string path = Path.Combine(basePath, name + ".dll");
 
@@ -203,6 +223,7 @@ public class ModuleResolver : IDisposable
 
         _cache.Clear();
         _paths.Clear();
+        _assemblyPaths.Clear();
         TypeCache.Clear();
         FunctionCache.Clear();
         _coreLib = null;

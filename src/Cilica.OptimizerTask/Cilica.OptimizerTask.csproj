@@ -1,7 +1,6 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <IsPackable>true</IsPackable>
-    <DevelopmentDependency>true</DevelopmentDependency>
     <PackageId>Cilica.OptimizerTask</PackageId>
     <Description>MSBuild tasks for post-build IL optimization.</Description>
 
@@ -25,6 +24,7 @@
     <ProjectReference Include="../Cilica.Cli/Cilica.Cli.csproj" PrivateAssets="all"/>
     
     <Content Include="$(ProjectName).targets" PackagePath="build/" />
+    <Content Include="buildTransitive/$(ProjectName).targets" PackagePath="buildTransitive/" />
     <Content Include="Cilica.OptimizerTask.ILLink.xml" PackagePath="build/" />
     <Content Include="*.cs" PackagePath="contentFiles/cs/any/$(PackageId)/%(RecursiveDir)" BuildAction="Compile" />
   </ItemGroup>

@@ -38,6 +38,9 @@ class OptimizerOptions
     [Option('r', HelpText = "Module resolver search paths.")]
     public IEnumerable<string> ResolverPaths { get; set; } = null!;
 
+    [Option("reference-list", HelpText = "File listing exact assembly paths, one per line; these bindings take precedence over search directories.")]
+    public string? ReferenceList { get; set; }
+
     [Option("no-pdb-gen", HelpText = "Don't generate debug symbols.")]
     public bool DisablePdbGeneration { get; set; } = false;
 

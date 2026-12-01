@@ -105,6 +105,57 @@ public class ModuleResolverTests
     }
 
     [Fact]
+    public void ExplicitAssemblyPathsOverrideDirectoryProbing()
+    {
+        using var directory = new TemporaryDirectory();
+        string fallback = Path.Combine(directory.Path, "Versioned.dll");
+        string selected = Path.Combine(directory.Path, "selected.dll");
+        WriteAssembly(fallback, new(1, 0, 0, 0));
+        WriteAssembly(selected, new(2, 0, 0, 0));
+        using var resolver = new ModuleResolver();
+        resolver.AddSearchPaths([directory.Path]);
+        resolver.AddTrustedSearchPaths();
+        resolver.AddAssemblyPaths([selected, selected]);
+
+        Assert.Equal(new Version(2, 0, 0, 0), resolver.Resolve("Versioned").AsmName.Version);
+        Assert.Throws<InvalidOperationException>(() => resolver.AddAssemblyPaths([fallback]));
+    }
+
+    [Fact]
+    public void MissingExplicitAssemblyDoesNotFallBackToAnotherRuntime()
+    {
+        using var directory = new TemporaryDirectory();
+        string selected = Path.Combine(directory.Path, "selected.dll");
+        WriteAssembly(selected, new(2, 0, 0, 0));
+        WriteAssembly(Path.Combine(directory.Path, "Versioned.dll"), new(1, 0, 0, 0));
+        using var resolver = new ModuleResolver();
+        resolver.AddSearchPaths([directory.Path]);
+        resolver.AddAssemblyPaths([selected]);
+        File.Delete(selected);
+
+        Assert.Throws<FileNotFoundException>(() => resolver.Resolve("Versioned"));
+    }
+
+    [Fact]
+    public void ConflictingExplicitBindingsAreRejected()
+    {
+        using var directory = new TemporaryDirectory();
+        string first = Path.Combine(directory.Path, "first.dll"), second = Path.Combine(directory.Path, "second.dll");
+        WriteAssembly(first, new(1, 0, 0, 0));
+        WriteAssembly(second, new(2, 0, 0, 0));
+        using var resolver = new ModuleResolver();
+
+        Assert.Throws<InvalidOperationException>(() => resolver.AddAssemblyPaths([first, second]));
+    }
+
+    private static void WriteAssembly(string path, Version version)
+    {
+        using var writer = new ModuleResolver();
+        writer.AddTrustedSearchPaths();
+        writer.Create("Versioned", version).Save(path, savePdb: false);
+    }
+
+    [Fact]
     public void SearchPathOrderControlsTheNameBinding()
     {
         using var directory = new TemporaryDirectory();
