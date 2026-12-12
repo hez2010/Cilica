@@ -153,8 +153,10 @@ internal sealed class InnerLoopVectorizer
                     }
 
                     if (IsPredicatedCountStep(inst)) {
-                        var rhs = (Instruction)inst.Operands[1];
-                        elemType = _mappings.GetRef(rhs).ElemType;
+                        // A loop-invariant predicate is broadcast at the counter width.
+                        if (inst.Operands[1] is Instruction rhs && _mappings.TryGetValue(rhs, out var predicate)) {
+                            elemType = predicate.ElemType;
+                        }
                         op = VectorOp._PredicatedCount;
                     }
 

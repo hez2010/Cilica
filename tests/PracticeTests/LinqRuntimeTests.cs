@@ -7,6 +7,24 @@ using System.Runtime.CompilerServices;
 public class LinqRuntimeTests
 {
     [Theory]
+    [InlineData(0, false)]
+    [InlineData(17, false)]
+    [InlineData(65, true)]
+    public void CountsUseScalarComparisonSemantics(int length, bool include)
+    {
+        var items = new sbyte[length];
+        Array.Fill(items, (sbyte)-1);
+        Assert.Equal(0, CountEqual(items, byte.MaxValue));
+        Assert.Equal(include ? length : 0, CountIf(new int[length], include));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int CountEqual(sbyte[] items, byte expected) => items.Count(item => item == expected);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int CountIf(int[] items, bool include) => items.Count(_ => include);
+
+    [Theory]
     [InlineData(0)]
     [InlineData(3)]
     public void MaterializedArraysShareEmptyStorage(int count)

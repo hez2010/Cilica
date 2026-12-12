@@ -379,6 +379,7 @@ internal sealed class VectorTranslator
         var op = inst.Op;
         var typeL = inst.Left.ResultType.Kind;
         var typeR = inst.Right.ResultType.Kind;
+        if (!VectorShape.IsSupportedElemType(inst.Left.ResultType)) return default;
 
         // This allows compares like (sge u16, 10), but not (uge, i32, 0)
         if (typeL.IsUnsigned() && inst.Right is ConstInt c && c.FitsInType(inst.Left.ResultType)) {
@@ -389,7 +390,10 @@ internal sealed class VectorTranslator
             }
         }
 
-        if (typeL.GetStorageType() != typeR.GetStorageType()) {
+        // Narrow operands are extended to int32 before scalar comparisons.
+        // Equal lane bits need not be equal after different extensions.
+        if (typeL.GetStorageType() != typeR.GetStorageType() ||
+            typeL.IsSmallInt() && typeL.IsSigned() != typeR.IsSigned()) {
             return default;
         }
 
