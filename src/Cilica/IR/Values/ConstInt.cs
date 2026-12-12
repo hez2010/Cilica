@@ -34,15 +34,15 @@ public class ConstInt : Const
         Value = value;
     }
 
-    /// <summary> Checks whether this constant value fits in the specified type without being truncated. </summary>
+    /// <summary> Checks whether this constant fits in the specified type without changing its evaluation-stack value on reload. </summary>
     public bool FitsInType(TypeDesc type)
     {
         ulong mask = (ulong)GetMask(type.Kind.BitSize());
 
         if (type.Kind.IsSigned()) {
-            return Value >= -(long)(mask / 2 + 1) && Value <= (long)(mask / 2);
+            return SignedStackValue >= -(long)(mask / 2 + 1) && SignedStackValue <= (long)(mask / 2);
         }
-        return (UValue & ~mask) == 0;
+        return UnsignedStackValue <= mask;
     }
 
     private static long GetMask(int size) => size == 64 ? ~0L : (1L << size) - 1;

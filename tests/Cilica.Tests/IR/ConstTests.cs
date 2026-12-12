@@ -47,6 +47,14 @@ public class ConstTests
     }
 
     [Fact]
+    public void NarrowStoragePreservesExtendedStackBits()
+    {
+        Assert.True(ConstInt.Create(PrimType.UInt32, uint.MaxValue).FitsInType(PrimType.SByte));
+        Assert.False(ConstInt.Create(PrimType.SByte, -1).FitsInType(PrimType.Byte));
+        Assert.False(ConstInt.Create(PrimType.Int16, -1).FitsInType(PrimType.UInt16));
+    }
+
+    [Fact]
     public void FloatingComparisonsFollowOrderedAndUnorderedPredicates()
     {
         double[] values = [double.NaN, double.NegativeInfinity, -1, -0.0, 0.0, 1, double.PositiveInfinity];
