@@ -7,6 +7,51 @@ using System.Runtime.CompilerServices;
 public class LinqRuntimeTests
 {
     [Fact]
+    public void SlicingAProjectionPreservesSelectorCalls()
+    {
+        int[] input = [0, 1, 2, 3, 4];
+        var visits = new List<int>();
+        var output = input.Select(x => { visits.Add(x); return 12 / x; }).Skip(1).Take(3).Skip(1).ToArray();
+        Assert.Equal(new[] { 6, 4 }, output);
+        Assert.Equal(new[] { 2, 3 }, visits);
+        Assert.Equal(12, Enumerable.Range(0, 5).Select(x => 12 / x).Skip(1).First());
+
+        visits.Clear();
+        int first = input.Select((x, i) => { visits.Add(i); return x + i; }).Skip(2).First();
+        Assert.Equal(4, first);
+        Assert.Equal(new[] { 0, 1, 2 }, visits);
+    }
+
+    [Fact]
+    public void SkipDoesNotReadDiscardedItems()
+    {
+        var source = new ObservedSequence();
+        Assert.Equal(2, source.Skip(1).First());
+        Assert.Equal(new[] { 2 }, source.Reads);
+        Assert.True(source.Disposed);
+
+        source = new ObservedSequence();
+        Assert.Equal(10, source.Skip(1).Where(x => x > 1).Sum(x => x * 2));
+        Assert.Equal(new[] { 2, 3 }, source.Reads);
+        Assert.True(source.Disposed);
+    }
+
+    [DoNotOptimize]
+    sealed class ObservedSequence : IEnumerable<int>, IEnumerator<int>
+    {
+        int _position;
+        public readonly List<int> Reads = new();
+        public bool Disposed;
+        public int Current { get { Reads.Add(_position); return _position; } }
+        object System.Collections.IEnumerator.Current => Current;
+        public IEnumerator<int> GetEnumerator() => this;
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => new[] { -1 }.GetEnumerator();
+        public bool MoveNext() => ++_position <= 3;
+        public void Dispose() => Disposed = true;
+        public void Reset() => throw new NotSupportedException();
+    }
+
+    [Fact]
     public void FirstOrDefaultAcceptsADelegateAsTheDefaultValue()
     {
         Func<int, int>[] empty = [];

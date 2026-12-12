@@ -69,15 +69,22 @@ internal class CastStage : LinqStageNode
         Drain.EmitBody(builder, currItem, loopData);
     }
 }
-internal class SkipStage : LinqStageNode
+internal abstract class PartitionStage(CallInst call, LinqStageNode drain) : LinqStageNode(call, drain)
+{
+    public bool Integrated { get; set; }
+    public override bool IsFiltering => !Integrated;
+}
+internal class SkipStage : PartitionStage
 {
     public SkipStage(CallInst call, LinqStageNode sink)
         : base(call, sink) { }
 
-    public override bool IsFiltering => true;
-
     public override void EmitBody(IRBuilder builder, Value currItem, BodyLoopData loopData)
     {
+        if (Integrated) {
+            Drain.EmitBody(builder, currItem, loopData);
+            return;
+        }
         // Behavior for `count <= 0` is nop (drain all source items)
         var count = SubjectCall.Args[1];
 
@@ -99,17 +106,16 @@ internal class SkipStage : LinqStageNode
         }).SetName("lq_skipRem");
     }
 }
-internal class TakeStage : LinqStageNode
+internal class TakeStage : PartitionStage
 {
     LocalSlot _remaining = null!;
     public LocalSlot Remaining => _remaining;
     public TakeStage(CallInst call, LinqStageNode sink)
         : base(call, sink) { }
 
-    public override bool IsFiltering => true;
-
     public override void Prepare(BodyLoopData loopData)
     {
+        if (Integrated) return;
         _remaining = loopData.PreHeader.Method.CreateVar(PrimType.Int32, "lq_takeRemaining", hardExposed: true);
         loopData.PreHeader.CreateStore(_remaining, SubjectCall.Args[1]);
         loopData.Limits.Add(_remaining);
@@ -117,8 +123,10 @@ internal class TakeStage : LinqStageNode
 
     public override void EmitBody(IRBuilder builder, Value currItem, BodyLoopData loopData)
     {
-        var remaining = builder.CreateLoad(_remaining);
-        builder.CreateStore(_remaining, builder.CreateSub(remaining, ConstInt.CreateI(1)));
+        if (!Integrated) {
+            var remaining = builder.CreateLoad(_remaining);
+            builder.CreateStore(_remaining, builder.CreateSub(remaining, ConstInt.CreateI(1)));
+        }
         Drain.EmitBody(builder, currItem, loopData);
     }
 }

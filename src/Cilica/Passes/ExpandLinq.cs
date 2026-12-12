@@ -46,7 +46,8 @@ public class ExpandLinq : IMethodPass
         if (sink == null) {
             return null;
         }
-        var source = CreateStage(call.GetOperandRef(0), sink);
+        var source = PlanPartitions(CreateStage(call.GetOperandRef(0), sink), sink);
+        if (source == null) return null;
 
         // A helper may expose fixed storage after inlining. Keep the original
         // sink available until then instead of committing to an enumerator loop.
@@ -57,6 +58,35 @@ public class ExpandLinq : IMethodPass
         }
 
         return IsProfitableToExpand(source, sink) ? source : null;
+    }
+
+    private static LinqSourceNode? PlanPartitions(LinqSourceNode source, LinqSink sink)
+    {
+        bool sliceable = source is MemorySource or IntRangeSource;
+        bool canSkip = sliceable;
+        for (var node = source.Drain; node is not LinqSink; node = node.Drain) {
+            if (node is PartitionStage partition) {
+                // Skip can advance an enumerator without reading Current, and
+                // specialized iterators can bypass a preceding projection.
+                if (node is SkipStage && !canSkip) {
+                    // First can use direct element lookup. For ordinary iteration
+                    // retain the iterator up to Skip and fuse the remaining stages.
+                    if (sink is FindSink) return null;
+                    source = new EnumeratorSource(node.Drain.SubjectCall.GetOperandRef(0), node.Drain);
+                }
+                partition.Integrated = sliceable;
+            } else if (node is SelectStage { SubjectCall.Method.ParamSig: [_, { Type.Name: "Func`2" }] }) {
+                canSkip = sliceable;
+            } else if (node is CastStage or OfTypeStage) {
+                // Cast and OfType can return the original typed sequence.
+                sliceable = canSkip = false;
+            } else {
+                // Filters and indexed selectors consume every input up to the slice.
+                sliceable = false;
+                canSkip = true;
+            }
+        }
+        return source;
     }
 
     private static bool IsProfitableToExpand(LinqSourceNode source, LinqSink sink)

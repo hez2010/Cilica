@@ -130,17 +130,15 @@ internal abstract class LinqSourceNode : LinqStageNode
         var sink = GetSink();
 
         var loop = new LoopBuilder(sink.SubjectCall.Block, "LQ_");
-        var firstStage = Drain;
         var loopData = new BodyLoopData(loop);
-        for (LinqStageNode? node = firstStage; node != null; node = node.Drain) node.Prepare(loopData);
-
-        EmitHead(loop, out var length, ref firstStage, loopData);
-        sink.EmitHead(loop.PreHeader, new EstimatedSourceLen(length, firstStage));
+        for (LinqStageNode? node = Drain; node != null; node = node.Drain) node.Prepare(loopData);
+        EmitHead(loop, out var length, loopData);
+        sink.EmitHead(loop.PreHeader, new EstimatedSourceLen(length, Drain));
         loopData.HasDisposal |= sink.HasDisposal;
 
         loop.Build(
             emitCond: EmitMoveNext,
-            emitBody: body => firstStage.EmitBody(body, EmitCurrent(body), loopData),
+            emitBody: body => Drain.EmitBody(body, EmitCurrent(body), loopData),
             emitGuard: loopData.Limits.Count == 0 ? null : loopData.EmitGuard
         );
         sink.EmitTail(loop.Exit);
@@ -162,31 +160,30 @@ internal abstract class LinqSourceNode : LinqStageNode
         EmitEnd(loop);
     }
 
-    protected static void IntegrateSkipTakeRanges(IRBuilder builder, ref LinqStageNode firstStage, out Value? offset, ref Value length)
+    protected void IntegrateSkipTakeRanges(IRBuilder builder, out Value? offset, ref Value length)
     {
         offset = null;
 
-        if (firstStage is SkipStage { SubjectCall.Args: [_, var skipCount] }) {
-            // It's important to clamp skipCount both ways to avoid creating GC tracking holes.
-            //  offset = clamp(skipCount, 0, (int)count)
-            //  startPtr += offset
-            //  count -= offset
-            offset = builder.CreateMin(
-                builder.CreateMax(skipCount, ConstInt.CreateI(0)),
-                builder.CreateConvert(length, PrimType.Int32));
-            length = builder.CreateSub(length, offset);
-            firstStage = firstStage.Drain;
-        }
-        if (firstStage is TakeStage { SubjectCall.Args: [_, var takeCount] }) {
+        for (var node = Drain; node is not LinqSink; node = node.Drain) {
+            if (node is not PartitionStage { Integrated: true }) continue;
+
+            // Clamp each count to [0, remaining length]. For array and string sources,
+            // skipping outside the storage can leave the GC unable to track the byref.
+            //   Skip(n): offset += clamp(n, 0, length), length -= clamp(n, 0, length)
+            //   Take(n): length = clamp(n, 0, length)
             // A non-positive Take count produces an empty sequence.
-            length = builder.CreateMin(
-                builder.CreateConvert(length, PrimType.Int32),
-                builder.CreateMax(takeCount, ConstInt.CreateI(0)));
-            firstStage = firstStage.Drain;
+            length = builder.CreateConvert(length, PrimType.Int32);
+            var count = builder.CreateMin(length, builder.CreateMax(node.SubjectCall.Args[1], ConstInt.CreateI(0)));
+            if (node is SkipStage) {
+                offset = offset == null ? count : builder.CreateAdd(offset, count);
+                length = builder.CreateSub(length, count);
+            } else {
+                length = count;
+            }
         }
     }
 
-    protected abstract void EmitHead(LoopBuilder loop, out Value? length, ref LinqStageNode firstStage, BodyLoopData loopData);
+    protected abstract void EmitHead(LoopBuilder loop, out Value? length, BodyLoopData loopData);
     protected abstract Value EmitMoveNext(IRBuilder builder);
     protected abstract Value EmitCurrent(IRBuilder builder);
     protected virtual void EmitEnd(LoopBuilder loop) { }
