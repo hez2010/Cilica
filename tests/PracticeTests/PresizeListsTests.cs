@@ -4,6 +4,27 @@ using System.Runtime.CompilerServices;
 
 using Cilica.Attributes;
 
+[Optimize]
+public class ListRuntimeTests
+{
+    [Fact]
+    public void UnsignedLoopBoundPreservesTheFirstProducerException()
+    {
+        Assert.Throws<InvalidOperationException>(() => AppendUntilFailure(uint.MaxValue));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int AppendUntilFailure(uint count)
+    {
+        var list = new List<int>();
+        for (uint i = 0; i < count; i++) list.Add(Produce(i));
+        return list.Count;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Produce(uint index) => index == 0 ? 0 : throw new InvalidOperationException();
+}
+
 [Optimize, CheckCodeGenAfterRun]
 public class PresizeListsTests
 {

@@ -57,15 +57,18 @@ public class PresizeLists : IMethodPass
 
                 var builder = new IRBuilder(loop.PreHeader);
                 var tripCount = loop.GetTripCount(builder)!;
-                bool fitsCapacity = info.AddCallCount == 1 || tripCount is ConstInt constant &&
-                    constant.Value <= int.MaxValue / info.AddCallCount;
+                bool fitsCapacity = tripCount is ConstInt constant
+                    ? constant.UnsignedStackValue <= (uint)(int.MaxValue / info.AddCallCount)
+                    : info.AddCallCount == 1 && (loop is not CountingLoopInfo { ExitCondition.Op: CompareOp.Ult } counting ||
+                        counting.GetSourceArray() != null);
                 Value numAddedItems;
 
                 if (fitsCapacity) {
                     numAddedItems = builder.CreateMul(tripCount, ConstInt.CreateI(info.AddCallCount));
                 } else {
                     var wide = builder.CreateMul(builder.CreateConvert(tripCount, PrimType.Int64), ConstInt.CreateL(info.AddCallCount));
-                    numAddedItems = builder.CreateSelect(builder.CreateSle(wide, ConstInt.CreateL(int.MaxValue)),
+                    // An unsigned trip count with its high bit set also exceeds Int32 capacity.
+                    numAddedItems = builder.CreateSelect(builder.CreateUle(wide, ConstInt.CreateL(int.MaxValue)),
                         builder.CreateConvert(wide, PrimType.Int32), ConstInt.CreateI(0));
                 }
 
