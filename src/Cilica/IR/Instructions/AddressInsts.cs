@@ -33,6 +33,12 @@ public class ArrayAddrInst : AddressInst
 
     private bool _isReadOnly;
 
+    // stelem checks the value being stored, while writable ldelema requires
+    // the array's actual element type to match even if the byref is only read.
+    internal bool IsElementStore { get; init; }
+    internal bool RequiresElementStore => IsElementStore && RequiresVarianceCheck;
+    internal bool RequiresExactElementType => !IsElementStore && RequiresVarianceCheck;
+
     /// <summary> Checks if <see cref="AddressInst.ElemType"/> differs from the array type. </summary>
     public bool IsCasting => ElemType != Array.ResultType.ElemType;
 
@@ -40,7 +46,7 @@ public class ArrayAddrInst : AddressInst
     public bool RequiresVarianceCheck => !IsReadOnly && !ElemType.IsValueType &&
         !(Array is CilIntrinsic.NewArray allocation && allocation.ElemType == ElemType);
 
-    public override bool MayThrow => !InBounds;
+    public override bool MayThrow => !InBounds || RequiresExactElementType;
     public override string InstName => "arraddr" + (IsReadOnly ? ".readonly" : "") + (InBounds ? ".inbounds" : "");
 
     public ArrayAddrInst(Value array, Value index, TypeDesc? elemType = null, bool inBounds = false, bool readOnly = false)

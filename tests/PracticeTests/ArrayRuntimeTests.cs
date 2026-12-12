@@ -60,4 +60,43 @@ public class ArrayRuntimeTests
         target[0] = default!;
         return before - values[0];
     }
+
+    [Fact]
+    public void WritableArrayReferencesCheckTheActualElementType()
+    {
+        object[] values = new string[] { "before" };
+        Assert.Throws<ArrayTypeMismatchException>(() => ReadThroughRef(values));
+        Assert.Throws<ArrayTypeMismatchException>(() => WriteThroughRef(values));
+        Assert.Equal("before", values[0]);
+        StoreStrings(values);
+        Assert.Equal("four", values[0]);
+        ClearFirst(values);
+        Assert.Null(values[0]);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void ClearFirst<T>(T[] values) => values[0] = default!;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static object ReadThroughRef(object[] values)
+    {
+        ref object item = ref values[0];
+        return item;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void WriteThroughRef(object[] values)
+    {
+        ref object item = ref values[0];
+        item = "after";
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void StoreStrings(object[] values)
+    {
+        values[0] = "one";
+        values[0] = "two";
+        values[0] = "three";
+        values[0] = "four";
+    }
 }

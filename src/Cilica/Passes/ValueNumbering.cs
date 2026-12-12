@@ -45,6 +45,8 @@ public class ValueNumbering : IMethodPass
         {
             if (!s_Taggers.ContainsKey(inst.GetType())) return false;
             if (inst is MemoryInst { IsVolatile: true } || inst is StoreInst { IsCasting: true }) return false;
+            // A covariant element store cannot share a writable byref with other accesses.
+            if (inst is ArrayAddrInst { RequiresElementStore: true }) return false;
 
             var availDefs = _availMap.GetOrAddRef(inst) ??= new();
 

@@ -78,6 +78,7 @@ partial class ILGenerator
         if (inst.Flags != 0) return false;
         if (inst.Address is AddressInst addr && addr.ElemType == inst.ElemType && _forest.IsLeaf(addr)) {
             if (addr is ArrayAddrInst arrayAddr) {
+                if (arrayAddr.RequiresExactElementType) return false;
                 EmitLoadOrStoreArray(arrayAddr, valToStore);
                 return true;
             }
