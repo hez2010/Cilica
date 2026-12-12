@@ -8,6 +8,10 @@ on:
         description: "Push to NuGet"
         type: boolean
         default: false
+
+permissions:
+  contents: read
+
 jobs:
   test:
     uses: ./.github/workflows/ci.yml
@@ -23,21 +27,44 @@ jobs:
       with:
         dotnet-version: 10.0.x
 
-    - name: Build Solution
+    - name: Pack
       run: |
-        if [ $GITHUB_REF_TYPE == 'tag' ]; then
-          VERSION_TAG=${GITHUB_REF#refs/tags/v}
+        if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+          VERSION_TAG=${GITHUB_REF_NAME#v}
         else
           VERSION_TAG="0.0.0+${GITHUB_SHA::8}"
         fi
-        
-        dotnet pack -c Release -p:Version=$VERSION_TAG -p:CommitHash=$GITHUB_SHA
-
-    - name: Push Packages
-      if: ${{ github.ref_type == 'tag' && (github.event_name == 'release' || inputs.run_push) }}
-      run: dotnet nuget push artifacts/**.nupkg -s https://api.nuget.org/v3/index.json -k ${{secrets.NUGET_API_KEY}}
+        dotnet pack -c Release -p:Version="$VERSION_TAG" -p:CommitHash="$GITHUB_SHA"
 
     - uses: actions/upload-artifact@v4
       with:
         name: Packages
-        path: artifacts/*.nupkg
+        path: |
+          artifacts/*.nupkg
+          artifacts/*.snupkg
+        if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag' && (github.event_name == 'release' || inputs.run_push)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: Packages
+        path: artifacts
+    - uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: 10.0.x
+    - name: Sign in to NuGet
+      id: login
+      uses: NuGet/login@v1
+      with:
+        user: ${{ secrets.NUGET_USER }}
+    - name: Push Packages
+      env:
+        NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+      run: dotnet nuget push artifacts/*.nupkg --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
