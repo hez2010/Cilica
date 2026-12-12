@@ -149,6 +149,21 @@ public class ArrayRuntimeTests
         return sum;
     }
 
+    [Fact]
+    public void ConvertedBoundsRetainArrayChecks()
+    {
+        Assert.Throws<IndexOutOfRangeException>(() => SumConvertedLength(new int[128]));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int SumConvertedLength(int[] values)
+    {
+        int count = unchecked((ushort)(sbyte)values.Length);
+        int sum = 0;
+        for (int i = 0; i < count; i++) sum += values[i];
+        return sum;
+    }
+
     [Theory]
     [InlineData(1L << 41)]
     [InlineData(3L << 40)]

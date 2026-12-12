@@ -217,14 +217,6 @@ internal static class VectorizationLegality
         // the loop, but pointer induction needs a nonnegative storage extent.
         if (storage.Source.ResultType is ArrayType &&
             ArrayBoundsFacts.IsLengthBound(bound, storage.Source, loop.PreHeader, dominators, exact: requireExactArrayLength)) return true;
-        while (bound is ConvertInst { CheckOverflow: false } conversion) {
-            bound = conversion.Value;
-        }
-
-        if (bound is CilIntrinsic.ArrayLen length && length.Args[0] == storage.Source) {
-            return true;
-        }
-
         if (bound is CallInst { Method.Name: "get_Length", Args: [var source] } && source == storage.Source &&
             (storage.Source.ResultType.Kind == TypeKind.String || storage.Source is LocalSlot)) {
             return true;
