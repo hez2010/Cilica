@@ -36,6 +36,13 @@ public class LinqRuntimeTests
         Assert.True(source.Disposed);
     }
 
+    [Fact]
+    public void TypedCastAndOfTypeUseGenericEnumeration()
+    {
+        Assert.Equal(1, new ObservedSequence().Cast<int>().First());
+        Assert.Equal(1, new ObservedSequence().OfType<int>().First());
+    }
+
     [DoNotOptimize]
     sealed class ObservedSequence : IEnumerable<int>, IEnumerator<int>
     {
@@ -67,6 +74,21 @@ public class LinqRuntimeTests
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int SumLast(int[][] arrays) => arrays.LastOrDefault()!.Sum(x => x);
+
+    [Fact]
+    public void ArrayCastsUseTheRuntimeGenericSequence()
+    {
+        Assert.Equal(uint.MaxValue, FirstCast<uint>([-1]));
+        Assert.Equal(uint.MaxValue, FirstOfType<uint>([-1]));
+        object[] values = ["skip", 42];
+        Assert.Equal(42, values.Cast<int>().Skip(1).First());
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static T FirstCast<T>(int[] values) => values.Cast<T>().First();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static T FirstOfType<T>(int[] values) => values.OfType<T>().First();
 
     [Theory]
     [InlineData(0, false)]

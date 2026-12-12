@@ -158,6 +158,16 @@ public class ExpandLinq : IMethodPass
             if (call.Method.Name == "Range") {
                 return new IntRangeSource(call, drain);
             }
+            if (call.Method.Name is "Cast" or "OfType" && call.Args[0].ResultType is ArrayType array) {
+                var target = call.Method.GenericParams[0];
+                // The CLR can expose a different generic element type for the same
+                // array (for example int[] as IEnumerable<uint>). Boxing each item
+                // would instead test the original element type.
+                if (array.ElemType != target && (array.IsUnboundGeneric || target.IsUnboundGeneric ||
+                    array.ElemType.IsInt() && array.ElemType.Kind.GetStorageType() == target.Kind.GetStorageType())) {
+                    return new EnumeratorSource(sourceRef, drain);
+                }
+            }
 #pragma warning disable format
             var node = call.Method.Name switch {
                 "Select"        => new SelectStage(call, drain),

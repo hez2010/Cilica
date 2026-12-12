@@ -45,6 +45,12 @@ internal class EnumeratorSource : LinqSourceNode
     {
         var sourceCall = (CallInst)PhysicalSource.Parent;
         var enumerableType = sourceCall.Method.ParamSig[PhysicalSource.OperIndex].Type; // IEnumerable<T> | IEnumerable
+        if (Drain is CastStage or OfTypeStage && PhysicalSource.Operand.ResultType.Inherits(sourceCall.ResultType)) {
+            var target = sourceCall.Method.GenericParams[0];
+            if (Drain is CastStage || target.IsValueType && !target.IsCorelibType(typeof(Nullable<>))) {
+                enumerableType = sourceCall.ResultType;
+            }
+        }
         _enumeration = new EnumeratorLoop(loop, PhysicalSource.Operand, enumerableType, isRoot: true);
         loopData.Enumeration = _enumeration;
         loopData.HasDisposal = true;
