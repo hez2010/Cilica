@@ -100,6 +100,55 @@ public class ArrayRuntimeTests
         values[0] = "four";
     }
 
+    [Fact]
+    public void ArrayLengthThrowsBeforeInterveningWrites()
+    {
+        int visits = 0;
+        Assert.Throws<NullReferenceException>(() => Sum(null!, ref visits));
+        Assert.Equal(0, visits);
+        Assert.Equal(6, Sum([1, 2, 3], ref visits));
+        Assert.Equal(1, visits);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Sum(int[] values, ref int visits)
+    {
+        int count = values.Length;
+        visits++;
+        int sum = 0;
+        for (int i = 0; i < count; i++) sum += values[i];
+        return sum;
+    }
+
+    [Fact]
+    public void SpanAccessesObserveReassignmentThroughAliases()
+    {
+        Span<int> values = new[] { 1, 2, 3 };
+        Assert.Equal(12, SumAndReplace(ref values, ref values, new[] { 4, 5, 6 }));
+        Assert.Throws<IndexOutOfRangeException>(() => SumWithSavedBound(new[] { 1, 2, 3 }, new[] { 4 }));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int SumAndReplace(ref Span<int> values, ref Span<int> alias, Span<int> replacement)
+    {
+        int sum = 0;
+        for (int i = 0; i < values.Length; i++) {
+            sum += values[i];
+            alias = replacement;
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int SumWithSavedBound(Span<int> values, Span<int> replacement)
+    {
+        int count = values.Length;
+        values = replacement;
+        int sum = 0;
+        for (int i = 0; i < count; i++) sum += values[i];
+        return sum;
+    }
+
     [Theory]
     [InlineData(1L << 41)]
     [InlineData(3L << 40)]

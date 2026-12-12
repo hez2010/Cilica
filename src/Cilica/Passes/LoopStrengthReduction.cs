@@ -75,80 +75,65 @@ public class LoopStrengthReduction : IMethodPass
         // Strength-reducing array indexes in backward loops is not trivial, as the GC
         // doesn't update refs pointing outside an object when compacting the heap.
         // Details: https://github.com/dotnet/runtime/pull/75857#discussion_r974661744
-        if (!loop.IsCanonical) return 0;
+        if (!loop.IsCanonical || loop.Header.HasGuards) return 0;
 
         int numChanges = HoistArrayBound(loop, dominators) ? 1 : 0;
         if (numChanges != 0) logger.Trace($"Hoisted loop bound '{loop.End}' from '{loop.Header}' to '{loop.PreHeader}'.");
-        var indexedAccs = new Dictionary<Value, (List<Instruction> Addrs, bool BoundsLoop, bool IsSpan)>();
+        var indexedAccs = new Dictionary<Value, List<Instruction>>();
 
         foreach (var user in loop.Counter.Users()) {
-            if (user == loop.UpdatedCounter || user == loop.ExitCondition || !loop.Contains(user.Block)) continue;
-
-            switch (user) {
-                case ArrayAddrInst addr 
-                when !addr.IsCasting && !addr.RequiresVarianceCheck && IsBoundedByArrayLen(addr, loop, dominators) is bool isBounded && (isBounded || addr.InBounds): {
-                    ref var info = ref indexedAccs.GetOrAddRef(addr.Array);
-                    info.Addrs ??= new();
-
-                    info.Addrs.Add(addr);
-                    info.BoundsLoop |= isBounded;
-                    break;
-                }
-                case CallInst { Method.Name: "get_Item" } call when IsBoundedBySpanLen(call, loop.ExitCondition): {
-                    ref var info = ref indexedAccs.GetOrAddRef(call.Args[0]);
-                    info.Addrs ??= new();
-
-                    info.Addrs.Add(call);
-                    info.BoundsLoop = true;
-                    info.IsSpan = true;
-                    break;
-                }
-            }
+            // Only the body is dominated by the successful bounds comparison.
+            if (user.Block == loop.Header || !loop.Contains(user.Block)) continue;
+            var source = user switch {
+                ArrayAddrInst { IsCasting: false, RequiresVarianceCheck: false } addr
+                    when addr.InBounds || loop.IsInvariant(loop.End) && IsBoundedByArrayLen(addr, loop, dominators) => addr.Array,
+                CallInst { Method.Name: "get_Item", NumArgs: 2 } call
+                    when IsSpanMethod(call.Method) && IsBoundedBySpanLen(call, loop.ExitCondition) => call.Args[0],
+                _ => null
+            };
+            if (source != null && loop.IsInvariant(source)) (indexedAccs.GetOrAddRef(source) ??= new()).Add(user);
         }
 
-        foreach (var (source, (addrs, boundsLoop, isSpan)) in indexedAccs) {
-            if (isSpan && !IsSpanLive(source, loop.Loop)) continue;
-            if (!loop.IsInvariant(source)) continue;
-            // Preheader:
-            //  ...
-            //  T& basePtr = call MemoryMarshal::GetArrayDataReference<T>(T[]: array)
-            //  T& endPtr = add basePtr, (mul (arrlen array), sizeof(T))) // if exit cond can be replaced
-            //  T& startPtr = add basePtr, (mul iv.Offset, sizeof(T))
-            //  goto Header
-            // Header:
-            //  T& currPtr = phi [Pred: startPtr], [Latch: {currPtr + iv.Scale}]
-            bool mayReplaceCond = loop.ExitCondition.Block != null && boundsLoop;
-            // A range guard can prove only a prefix is in bounds. Pointer induction
-            // using the storage length is valid only when that length is the bound.
-            bool shouldCreateIV = mayReplaceCond && indexedAccs.Count == 1 && addrs.Count == 1 && loop.Counter.NumUses == 3 &&
-                                  (isSpan || ArrayBoundsFacts.IsLengthBound(loop.End, source, loop.PreHeader, dominators, exact: true));
+        foreach (var (source, addrs) in indexedAccs) {
+            bool isSpan = addrs[0] is CallInst;
+            if (isSpan) {
+                var length = (CallInst)loop.End;
+                if (!loop.CanHoistBoundRead(length) || !HasStableSpanView(source, loop, length, dominators)) continue;
+                if (!loop.IsInvariant(length)) length.MoveBefore(loop.PreHeader.Last);
+            }
+
+            // A range guard can prove only a prefix is in bounds. Keep the integer
+            // comparison for such loops, since a signed prefix bound can be negative.
+            bool shouldCreateIV = indexedAccs.Count == 1 && addrs.Count == 1 && loop.Counter.NumUses == 3 &&
+                (isSpan || loop.ExitCondition.Op == CompareOp.Slt && loop.IsInvariant(loop.End) &&
+                    ArrayBoundsFacts.IsLengthBound(loop.End, source, loop.PreHeader, dominators, exact: true));
 
             var builder = new IRBuilder(loop.PreHeader);
-            var (startPtr, count) = CreateGetDataPtrRange(builder, source, getCount: shouldCreateIV);
+            var (startPtr, _) = CreateGetDataPtrRange(builder, source, getCount: false);
+            numChanges++;
 
             if (shouldCreateIV) {
+                // In a two-block array loop the body is also the latch.
+                // PreHeader:
+                //   T& startPtr = call MemoryMarshal::GetArrayDataReference<T>(array)
+                //   T& endPtr = lea startPtr + (nint)bound * sizeof(T)
+                //   goto Header
+                // Header:
+                //   T& currPtr = phi [PreHeader: startPtr], [Latch: nextPtr]
+                //   goto (icmp.ult currPtr, endPtr) ? Latch : Exit
+                // Latch:
+                //   ... use currPtr for the address of array[index] ...
+                //   T& nextPtr = lea currPtr + sizeof(T)
+                //   goto Header
                 var currPtr = loop.Header.InsertPhi(startPtr.ResultType).SetName("lsr_ptr");
 
-                // Replace loop exit condition with `icmp.ult currPtr, endPtr` if not already.
-                if (mayReplaceCond) {
-                    var op = loop.ExitCondition.Op.GetUnsigned();
-                    var endPtr = builder.CreatePtrOffset(startPtr, count);
-                    loop.ExitCondition.ReplaceWith(new CompareInst(op, currPtr, endPtr), insertIfInst: true);
-
-                    // Delete old bound access
-                    if (loop.ExitCondition.Right is Instruction oldBound) {
-                        if (oldBound.NumUses == 0) oldBound.Remove();
-                        if (oldBound is ConvertInst { Value: IntrinsicInst { NumUses: 0 } oldLen }) oldLen.Remove();
-                    }
-                }
+                // Reuse the original bound so its evaluation and any exception stay ordered.
+                var endPtr = builder.CreatePtrOffset(startPtr, loop.End);
+                loop.ExitCondition.ReplaceWith(new CompareInst(CompareOp.Ult, currPtr, endPtr), insertIfInst: true);
                 builder.SetPosition(loop.Latch);
                 currPtr.AddArg((loop.PreHeader, startPtr), (loop.Latch, builder.CreatePtrIncrement(currPtr)));
 
-                foreach (var addr in addrs) {
-                    Debug.Assert(addr is ArrayAddrInst or CallInst && addr.Operands[1] == loop.Counter);
-
-                    addr.ReplaceWith(currPtr);
-                }
+                addrs[0].ReplaceWith(currPtr);
                 logger.Trace($"Reduced indexing of '{source}' in '{loop.Header}' to pointer induction '{currPtr}'.");
             } else {
                 // Inline index calls with LEAs
@@ -159,21 +144,6 @@ public class LoopStrengthReduction : IMethodPass
                     addr.ReplaceWith(builder.CreatePtrOffset(startPtr, addr.Operands[1]));
                 }
 
-                // Hoist array/span length access
-                if (loop.ExitCondition.Right is Instruction oldBound && !loop.IsInvariant(oldBound)) {
-                    if (oldBound is ConvertInst { Value: IntrinsicInst oldLen }) {
-                        // conv(arrlen)
-                        if (oldBound.Prev == oldLen) {
-                            oldBound.MoveBefore(loop.PreHeader.Last);
-                            oldLen.MoveBefore(oldBound);
-                        }
-                    } else {
-                        oldBound.MoveBefore(loop.PreHeader.Last);
-                    }
-                    if (oldBound.Block == loop.PreHeader) {
-                        logger.Trace($"Hoisted loop bound '{oldBound}' to '{loop.PreHeader}' for loop '{loop.Header}'.");
-                    }
-                }
                 logger.Trace($"Replaced indexing of '{source}' in '{loop.Header}' with pointer offsets.");
             }
         }
@@ -182,22 +152,22 @@ public class LoopStrengthReduction : IMethodPass
             loop.UpdatedCounter.Remove();
             loop.Counter.Remove();
         }
-        return numChanges + indexedAccs.Count;
+        return numChanges;
     }
 
     private static bool HoistArrayBound(CountingLoopInfo loop, DominatorTree dominators)
     {
         // The bounding array need not be indexed by the body. Hoist its length
         // even when no accesses can be reduced until runtime bounds guards exist.
-        if (loop.Header.HasGuards || loop.GetSourceArray() == null ||
+        if (loop.GetSourceArray() == null ||
             !loop.HasKnownTripCount(dominators, loop.PreHeader.Last) ||
             loop.End is not ConvertInst { Value: CilIntrinsic.ArrayLen length } bound ||
-            bound.Block != loop.Header || length.Block != loop.Header ||
-            loop.Header.NonPhis().Any(inst => inst != length && inst != bound && inst != loop.ExitCondition && inst != loop.Header.Last)) {
+            bound.Block != loop.Header) {
             return false;
         }
 
-        length.MoveBefore(loop.PreHeader.Last);
+        // Hoist conv(arrlen) together with the length read if both are in the header.
+        if (length.Block == loop.Header) length.MoveBefore(loop.PreHeader.Last);
         bound.MoveBefore(loop.PreHeader.Last);
         return true;
     }
@@ -216,14 +186,39 @@ public class LoopStrengthReduction : IMethodPass
         // exitCond is cmp.slt ($index, $span.Length)
         return exitCond.Op is CompareOp.Slt &&
                exitCond.Left == getItemCall.Args[1] &&
-               exitCond.Right is CallInst { Method.Name: "get_Length" } bound &&
+               exitCond.Right is CallInst { Method.Name: "get_Length", NumArgs: 1 } bound &&
                bound.Args[0] == getItemCall.Args[0] && IsSpanMethod(bound.Method);
     }
-    // Checks if the span is used by any instruction other than a instance call, indicating that it may have been reassigned.
-    private static bool IsSpanLive(Value source, LoopInfo loop)
+
+    // Reassigning a span can change both its length and its base reference.
+    // The hoisted length and every indexed access must use the same view.
+    private static bool HasStableSpanView(Value source, CountingLoopInfo loop, CallInst length, DominatorTree dominators)
     {
-        return source is TrackedValue def &&
-               def.Users().All(u => !loop.Contains(u.Block) || (u is CallInst call && IsSpanMethod(call.Method)));
+        // An unescaped local cannot be reassigned by unrelated calls or stores.
+        if (source is LocalSlot slot && slot.Uses().All(use => use.OperIndex == 0 &&
+            (use.Parent is LoadInst || IsAccessor(use.Parent) ||
+             use.Parent is StoreInst store && !loop.Contains(store.Block) && dominators.Dominates(store, length)))) {
+            return true;
+        }
+
+        // A byref may alias another argument. Keep read-only traversals eligible
+        // when nothing can write the view between the length and element reads.
+        if (length.Block == loop.PreHeader) {
+            for (var inst = length.Next; inst != null; inst = inst.Next) {
+                if (MayChangeView(inst)) return false;
+            }
+        } else if (length.Block != loop.Header) {
+            return false;
+        }
+        foreach (var block in loop.Blocks) {
+            if (block.NonPhis().Any(MayChangeView)) return false;
+        }
+        return true;
+
+        static bool IsAccessor(Instruction inst) =>
+            inst is CallInst { Method.Name: "get_Length" or "get_Item" or "GetPinnableReference" } call && IsSpanMethod(call.Method);
+
+        static bool MayChangeView(Instruction inst) => inst.MayWriteToMemory && !IsAccessor(inst);
     }
     private static bool IsSpanMethod(MethodDesc method)
     {

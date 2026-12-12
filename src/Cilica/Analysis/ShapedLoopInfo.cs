@@ -117,11 +117,24 @@ public class CountingLoopInfo : ShapedLoopInfo
             return false;
         }
 
-        var sourceOrBound = GetSourceArray() ?? End;
-        if (!Loop.IsInvariant(sourceOrBound)) return false;
+        var sourceOrBound = Loop.IsInvariant(End) ? End : GetSourceArray();
+        if (sourceOrBound == null) return false;
+
+        if (End is ConvertInst { Value: CilIntrinsic.ArrayLen length } && !CanHoistBoundRead(length)) return false;
 
         if (domTree != null && position != null && sourceOrBound is Instruction sourceOrBoundI) {
             return domTree.Dominates(sourceOrBoundI, position);
+        }
+        return true;
+    }
+
+    // Hoisting a length read must preserve exceptions and preceding observable work.
+    internal bool CanHoistBoundRead(Instruction read)
+    {
+        if (Loop.IsInvariant(read)) return true;
+        if (read.Block != Header || Header.HasGuards) return false;
+        for (var inst = read.Prev; inst != null; inst = inst.Prev) {
+            if (inst.HasSideEffects) return false;
         }
         return true;
     }
@@ -130,6 +143,7 @@ public class CountingLoopInfo : ShapedLoopInfo
     {
         var array = GetSourceArray();
         if (array != null) {
+            if (Loop.IsInvariant(End)) return End;
             return builder?.CreateConvert(builder.CreateArrayLen(array), PrimType.Int32);
         }
         return ExitCondition.Op.IsSigned() && builder != null
