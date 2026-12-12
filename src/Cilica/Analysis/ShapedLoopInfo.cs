@@ -92,8 +92,9 @@ public class CountingLoopInfo : ShapedLoopInfo
     /// <summary> Returns the loop counter step. int | TypeDesc | null. </summary>
     public object? GetStride()
     {
-        if (UpdatedCounter is BinaryInst { Op: BinaryOp.Add, Right: ConstInt v } bin && bin.Left == Counter) {
-            return checked((int)v.Value);
+        if (UpdatedCounter is BinaryInst { Op: BinaryOp.Add, Right: ConstInt v } bin && bin.Left == Counter &&
+            v.SignedStackValue is >= int.MinValue and <= int.MaxValue) {
+            return (int)v.SignedStackValue;
         }
         if (UpdatedCounter is PtrOffsetInst { Index: ConstInt { Value: 1 } } lea && lea.BasePtr == Counter) {
             return lea.KnownStride ? lea.Stride : lea.ElemType;

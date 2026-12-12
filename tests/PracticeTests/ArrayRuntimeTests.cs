@@ -99,4 +99,14 @@ public class ArrayRuntimeTests
         values[0] = "three";
         values[0] = "four";
     }
+
+    [Theory]
+    [InlineData(1L << 41)]
+    [InlineData(3L << 40)]
+    public void LongInductionStepsKeepTheirFullWidth(long end)
+    {
+        int count = 0;
+        for (long i = 0; i < end; i += 1L << 40) count++;
+        Assert.Equal(end >> 40, count);
+    }
 }
