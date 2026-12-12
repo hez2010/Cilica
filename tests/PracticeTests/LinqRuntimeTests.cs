@@ -7,6 +7,13 @@ using System.Runtime.CompilerServices;
 public class LinqRuntimeTests
 {
     [Fact]
+    public void FirstOrDefaultAcceptsADelegateAsTheDefaultValue()
+    {
+        Func<int, int>[] empty = [];
+        Assert.Equal(6, empty.FirstOrDefault(x => x + 5)!(1));
+    }
+
+    [Fact]
     public void NullSequenceReturnedByAnOperatorIsValidated()
     {
         int[][] arrays = [];

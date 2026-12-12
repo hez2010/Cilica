@@ -16,7 +16,8 @@ internal class FindSink : LinqSink
 
         // First(source, predicate)
         // FirstOrDefault(source, predicate?, defaultValue?)
-        if (SubjectCall.Method.ParamSig is [_, { Type.Name: "Func`2" }, ..]) {
+        var signature = ((MethodDefOrSpec)SubjectCall.Method).Definition.ParamSig;
+        if (signature is [_, { Type.Name: "Func`2" }, ..]) {
             // goto pred(currItem) ? NextBody : Latch
             var cond = builder.CreateLambdaInvoke(SubjectCall, 1, currItem);
             builder.ForkIf(cond, loopData.SkipBlock, negate: true);
@@ -25,7 +26,7 @@ internal class FindSink : LinqSink
         var type = SubjectCall.ResultType;
         var resultSlot = Method.CreateVar(type, "lq_found", hardExposed: true);
         if (op.EndsWith("OrDefault")) {
-            var defaultValue = SubjectCall.Method.ParamSig[^1] == type
+            var defaultValue = signature[^1].Type is GenericParamType
                 ? SubjectCall.Args[^1]
                 : loopData.PreHeader.CreateDefaultOf(type);
             loopData.PreHeader.CreateStore(resultSlot, defaultValue);
