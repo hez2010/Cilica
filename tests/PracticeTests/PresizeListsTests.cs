@@ -23,6 +23,32 @@ public class ListRuntimeTests
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int Produce(uint index) => index == 0 ? 0 : throw new InvalidOperationException();
+
+    [Fact]
+    public void NestedAppendsAccumulateAcrossOuterIterations()
+    {
+        var result = new List<int>();
+        int total = 0;
+        for (int row = 0; row < 3; row++) {
+            int width = Utils.DoNotOptimize(3);
+            for (int column = 0; column < width; column++) result.Add(column);
+            total += result.Count;
+        }
+        Assert.Equal(18, total);
+    }
+
+    [Fact]
+    public void RepeatedToArrayProducesIndependentSnapshots()
+    {
+        var list = new List<int>();
+        for (int i = 0; i < 5; i++) list.Add(i);
+
+        for (int i = 0; i < 3; i++) {
+            var snapshot = list.ToArray();
+            Assert.Equal(0, snapshot[0]);
+            snapshot[0] = 42;
+        }
+    }
 }
 
 [Optimize, CheckCodeGenAfterRun]

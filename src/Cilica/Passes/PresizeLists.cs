@@ -33,11 +33,11 @@ public class PresizeLists : IMethodPass
 
                     ref var info = ref candidateLists.GetOrAddRef(list);
 
-                    // The call is executed unconditionally on every loop iteration iff
-                    // the block it is defined in dominates the loop latch.
+                    // A body block that dominates the latch runs on every completed
+                    // iteration. The header also runs once for the final failed test.
                     // We could probably speculate a reasonable initial capacity given
                     // PGO data, but that's thinking way ahead :')
-                    if (domTree.Dominates(inst.Block, loop.Latch)) {
+                    if (inst.Block != loop.Header && domTree.Dominates(inst.Block, loop.Latch)) {
                         info.AddCallCount++;
                     } else {
                         info.HasConditionalAdd = true;
@@ -124,6 +124,7 @@ public class PresizeLists : IMethodPass
         var continuation = loop.Exit.Last is LeaveInst leave ? leave.Target : loop.Exit;
         if (toArrayCall == null || numToArrayCalls != 1 || numOtherUses != 0 ||
             !domTree.Dominates(continuation, toArrayCall.Block) ||
+            CanRepeatWithout(toArrayCall.Block, loop.PreHeader) ||
             list is not NewObjInst { Args: [{ ResultType.Kind: TypeKind.Int32 }] } listAlloc) return false;
 
         var elemType = list.ResultType.GenericParams[0];
@@ -162,6 +163,7 @@ public class PresizeLists : IMethodPass
     // Checks if `alloc` can be moved to after `inst`
     private static bool CanSinkAlloc(NewObjInst alloc, Instruction inst, DominatorTree domTree, ProtectedRegionAnalysis regions)
     {
+        if (CanRepeatWithout(inst.Block, alloc.Block)) return false;
         var sourceRegion = regions.GetBlockRegion(alloc.Block);
         for (var region = regions.GetBlockRegion(inst.Block); region != sourceRegion; region = region.Parent) {
             if (region == null || region.GetHandlerGuard() != null ||
@@ -173,6 +175,21 @@ public class PresizeLists : IMethodPass
             }
         }
         return true;
+    }
+
+    // Moving an allocation into a cycle can reset the list on each visit.
+    // Conversely, replacing a repeated ToArray with one array shares its mutations.
+    private static bool CanRepeatWithout(BasicBlock block, BasicBlock allocation)
+    {
+        if (block == allocation) return false;
+        var pending = new DiscreteStack<BasicBlock>(block);
+        while (pending.TryPop(out var current)) {
+            foreach (var pred in current.Preds) {
+                if (pred == block) return true;
+                if (pred != allocation) pending.Push(pred);
+            }
+        }
+        return false;
     }
 
     private static bool IsListAdd(MethodDesc method)
