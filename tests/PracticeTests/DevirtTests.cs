@@ -1,6 +1,34 @@
 namespace Cilica.PracticeTests;
 
 using Cilica.Attributes;
+using System.Runtime.CompilerServices;
+
+[Optimize]
+public class DelegateRuntimeTests
+{
+    [Fact]
+    public void ClosedDelegateValidatesItsReceiverBeforeLaterEffects()
+    {
+        int calls = 0;
+        Assert.Throws<ArgumentException>(() => BindAndInvoke(null!, ref calls));
+        Assert.Equal(0, calls);
+        Assert.Equal(42, BindAndInvoke(new Target(), ref calls));
+        Assert.Equal(1, calls);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int BindAndInvoke(Target target, ref int calls)
+    {
+        Func<int> read = target.Read;
+        calls++;
+        return read();
+    }
+
+    sealed class Target
+    {
+        public int Read() => 42;
+    }
+}
 
 [Optimize, CheckCodeGenAfterRun]
 public class DevirtTests

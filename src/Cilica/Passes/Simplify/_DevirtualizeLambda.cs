@@ -36,9 +36,12 @@ partial class SimplifyInsts
         var allocation = cache?.Allocation ?? instance as NewObjInst;
         if (allocation == null || !DevirtualizeDelegate(call, allocation, cache?.Load, logger)) return false;
 
-        // Open binding can have runtime-specific failures and initialization
-        // effects. Rewriting Invoke does not remove the original construction.
-        if (allocation.Args is [ConstNull, var pointer] && DelegateUtils.GetMethodAddress(pointer) is { Method.IsInstance: true }) return true;
+        // Open instance binding can have runtime-specific failures and initialization
+        // effects. Closed binding can fail on a null receiver. Keep construction at
+        // its original site in both cases, before arguments to Invoke are evaluated.
+        if (allocation.Args is [var receiver, var pointer] &&
+            DelegateUtils.GetMethodAddress(pointer) is { Method.IsInstance: true, IsVirtual: false } &&
+            (receiver is ConstNull || cache == null && ConstFolding.FoldCondition(receiver) != true)) return true;
         if (cache != null) cache.RemoveIfUnused();
         else if (allocation.NumUses == 0) allocation.Remove();
         return true;
