@@ -81,8 +81,9 @@ internal abstract class LinqStageNode
             if (i != 0 && !parameter.Type.Name.StartsWith("Func`")) continue;
             var arg = call.Args[i];
             if (arg is ConstString || ConstFolding.FoldCondition(arg) == true) continue;
-            // Enumerable operators return a non-null sequence after validating their inputs.
-            if (i == 0 && arg is CallInst { Method.DeclaringType.Namespace: "System.Linq", Method.DeclaringType.Name: "Enumerable" }) continue;
+            // A validated sequence stage returns a non-null sequence. Other Enumerable
+            // calls, such as LastOrDefault on a sequence of arrays, can return null.
+            if (i == 0 && arg is CallInst stage && validated.Contains(stage)) continue;
             builder.CreateCall(throwIfNull, arg, ConstString.Create(parameter.Name ?? (i == 0 ? "source" : "selector")));
         }
     }

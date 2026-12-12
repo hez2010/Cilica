@@ -6,6 +6,16 @@ using System.Runtime.CompilerServices;
 [Optimize]
 public class LinqRuntimeTests
 {
+    [Fact]
+    public void NullSequenceReturnedByAnOperatorIsValidated()
+    {
+        int[][] arrays = [];
+        Assert.Equal("source", Assert.Throws<ArgumentNullException>(() => SumLast(arrays)).ParamName);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int SumLast(int[][] arrays) => arrays.LastOrDefault()!.Sum(x => x);
+
     [Theory]
     [InlineData(0, false)]
     [InlineData(17, false)]
