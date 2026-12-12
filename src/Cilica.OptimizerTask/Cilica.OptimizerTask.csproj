@@ -23,9 +23,8 @@
   <ItemGroup>
     <ProjectReference Include="../Cilica.Cli/Cilica.Cli.csproj" PrivateAssets="all"/>
     
-    <Content Include="$(ProjectName).targets" PackagePath="build/" />
-    <Content Include="buildTransitive/$(ProjectName).targets" PackagePath="buildTransitive/" />
-    <Content Include="Cilica.OptimizerTask.ILLink.xml" PackagePath="build/" />
+    <Content Include="$(ProjectName).targets" PackagePath="build/;buildTransitive/" />
+    <Content Include="Cilica.OptimizerTask.ILLink.xml" PackagePath="build/;buildTransitive/" />
     <Content Include="*.cs" PackagePath="contentFiles/cs/any/$(PackageId)/%(RecursiveDir)" BuildAction="Compile" />
   </ItemGroup>
 

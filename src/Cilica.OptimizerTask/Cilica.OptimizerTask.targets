@@ -1,11 +1,18 @@
-<Project>
+<Project InitialTargets="_InitializeCilica">
+  <!-- A transitive import handles NativeAOT project references without opting the consuming project into optimization. -->
+  <Target Name="_InitializeCilica" Condition="'$(Configuration)|$(RunCilica)' == 'Release|'">
+    <PropertyGroup>
+      <RunCilica Condition="'@(PackageReference->WithMetadataValue('Identity', 'Cilica.OptimizerTask'))' != '' or '@(ProjectReference->WithMetadataValue('Filename', 'Cilica.OptimizerTask'))' != ''">true</RunCilica>
+    </PropertyGroup>
+  </Target>
+
   <PropertyGroup>
-    <_CilicaTargetsImported>true</_CilicaTargetsImported>
-    <RunCilica Condition="'$(Configuration)|$(RunCilica)' == 'Release|' and '$(_CilicaTransitive)' != 'true'">true</RunCilica>
     <CilicaAllAssemblies Condition="'$(CilicaAllAssemblies)' == ''">false</CilicaAllAssemblies>
 
     <!-- If set to false, only methods and classes annotated with `Cilica.Attributes.OptimizeAttribute` will be transformed. -->
     <CilicaAllMethods Condition="'$(CilicaAllMethods)' == ''">$(CilicaAllAssemblies)</CilicaAllMethods>
+    <_CilicaFilterArg Condition="'$(CilicaAllMethods)' != 'true'">--filter-unmarked</_CilicaFilterArg>
+    <_CilicaSkipInitializersArg Condition="'$(CilicaSkipModuleInitializers)' != 'false'">--skip-module-initializers</_CilicaSkipInitializersArg>
   </PropertyGroup>
 
   <Target Name="_AddCilicaTrimmerRoots" BeforeTargets="PrepareForILLink"
@@ -16,14 +23,16 @@
   </Target>
 
   <Target Name="_ResolveCilica">
-    <RemoveDuplicates Inputs="@(_CilicaAotInput -> '%(RootDir)%(Directory)');@(_CilicaInput -> '%(RootDir)%(Directory)');@(ReferencePath -> '%(RootDir)%(Directory)')">
+    <ItemGroup Condition="'$(_CilicaMode)' != 'aot'">
+      <_CilicaReferences Include="@(_CilicaInput);@(ReferencePath)" />
+    </ItemGroup>
+    <RemoveDuplicates Inputs="@(_CilicaReferences -> '%(RootDir)%(Directory)')">
       <Output TaskParameter="Filtered" ItemName="AsmRefPaths"/>
     </RemoveDuplicates>
 
     <PropertyGroup>
       <CliOptimizerPath Condition="'$(CliOptimizerPath)' == ''">$(MSBuildThisFileDirectory)../tools/net10.0/Cilica.Cli.dll</CliOptimizerPath>
-      <_CilicaCompatibilityArgs></_CilicaCompatibilityArgs>
-      <_CilicaCompatibilityArgs Condition="'$(PublishTrimmed)' == 'true' or '$(_CilicaMode)' == 'aot'">$(_CilicaCompatibilityArgs) --trimmer-compat</_CilicaCompatibilityArgs>
+      <_CilicaCompatibilityArgs Condition="'$(PublishTrimmed)' == 'true' or '$(_CilicaMode)' == 'aot'">--trimmer-compat</_CilicaCompatibilityArgs>
       <_CilicaCompatibilityArgs Condition="'$(_CilicaMode)' == 'aot'">$(_CilicaCompatibilityArgs) --nativeaot-compat</_CilicaCompatibilityArgs>
       <_CilicaCompatibilityArgs Condition="'$(CilicaAllAssemblies)' == 'true'">$(_CilicaCompatibilityArgs) --strip-signatures --strip-readytorun</_CilicaCompatibilityArgs>
 
@@ -31,7 +40,8 @@
       <JoinedAsmRefPaths>@(AsmRefPaths -> '"%(Identity)"', ' ')</JoinedAsmRefPaths>
       <ResolverPathsArg>-r $(JoinedAsmRefPaths.Replace('\"', '"')) --no-resolver-fallback</ResolverPathsArg>
 
-      <FilterUnmarkedArg Condition="'$(CilicaAllMethods)' != 'true'">--filter-unmarked</FilterUnmarkedArg>
+      <_CilicaArgs>$(_CilicaFilterArg) $(CilicaExtraArgs)</_CilicaArgs>
+      <_CilicaArgs Condition="'$(_CilicaMode)' == 'aot' or '$(CilicaSkipModuleInitializers)' == 'true'">$(_CilicaArgs) $(_CilicaSkipInitializersArg)</_CilicaArgs>
     </PropertyGroup>
 
     <!-- If the CLI isn't on the NuGet tools path, try to find it from referenced assemblies.
@@ -51,10 +61,8 @@
           Condition="'$(RunCilica)' == 'true'">
     <ItemGroup>
       <TargetPathWithTargetPlatformMoniker>
-        <CilicaCompilerOutput>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', '$(TargetName)$(TargetExt)'))</CilicaCompilerOutput>
-        <CilicaAllMethods>$(CilicaAllMethods)</CilicaAllMethods>
-        <CilicaExtraArgs>$(CilicaExtraArgs)</CilicaExtraArgs>
-        <CilicaSkipModuleInitializers>$(CilicaSkipModuleInitializers)</CilicaSkipModuleInitializers>
+        <CilicaCompilerOutput>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', '$(TargetFileName)'))</CilicaCompilerOutput>
+        <CilicaArgs>$(_CilicaFilterArg) $(CilicaExtraArgs) $(_CilicaSkipInitializersArg)</CilicaArgs>
         <CilicaWorkingDirectory>$(TargetDir)</CilicaWorkingDirectory>
       </TargetPathWithTargetPlatformMoniker>
     </ItemGroup>
@@ -84,27 +92,24 @@
     </JoinItems>
   </Target>
 
-  <Target Name="_CollectCilicaAotInputs">
+  <Target Name="_CollectCilicaAotInputs" AfterTargets="ComputeIlcCompileInputs" Condition="'$(PublishAot)' == 'true'">
     <PropertyGroup><_CilicaMode>aot</_CilicaMode></PropertyGroup>
+    <!-- Even if the publisher disables optimization, ILC needs the original IL from projects that ran Cilica. -->
     <ItemGroup>
       <_CilicaProjectReference Include="@(IlcReference)" Condition="'%(IlcReference.CilicaCompilerOutput)' != ''" />
-    </ItemGroup>
-    <Error Condition="'%(_CilicaProjectReference.CilicaCompilerOutput)' != '' and !Exists('%(_CilicaProjectReference.CilicaCompilerOutput)')"
-           Text="Missing clean compiler output '%(_CilicaProjectReference.CilicaCompilerOutput)'. Build the referenced project before publishing." />
-    <ItemGroup>
       <IlcReference Remove="@(_CilicaProjectReference)" />
       <IlcReference Include="@(_CilicaProjectReference->'%(CilicaCompilerOutput)')" />
-      <!-- ILC inputs contain the NativeAOT implementations of framework assemblies. -->
-      <_CilicaAotInput Include="@(IlcCompileInput)" CilicaItemGroup="Assembly" />
-      <_CilicaAotInput Include="@(IlcReference)" CilicaItemGroup="Reference" />
     </ItemGroup>
-    <ComputeManagedAssemblies Assemblies="@(_CilicaAotInput)">
-      <Output TaskParameter="ManagedAssemblies" ItemName="_CilicaAotAssembly" />
+    <ItemGroup Condition="'$(RunCilica)' != 'false'">
+      <!-- Shared output directories can also contain the CoreCLR runtime pack. Search the ILC framework and original project outputs first. -->
+      <_CilicaReferences Include="@(DefaultFrameworkAssemblies);@(_CilicaProjectReference->'%(CilicaCompilerOutput)');@(IlcCompileInput);@(IlcReference)" />
+      <_CilicaAotInput Include="@(IlcCompileInput)" CilicaItemGroup="Assembly" Condition="'$(RunCilica)' == 'true'" />
+      <_CilicaAotInput Include="@(IlcReference)" CilicaItemGroup="Reference"
+                       Condition="'%(IlcReference.CilicaCompilerOutput)' != '' or ('$(RunCilica)' == 'true' and '$(CilicaAllAssemblies)' == 'true')" />
+    </ItemGroup>
+    <ComputeManagedAssemblies Assemblies="@(_CilicaAotInput)" Condition="'@(_CilicaAotInput)' != ''">
+      <Output TaskParameter="ManagedAssemblies" ItemName="_CilicaInput" />
     </ComputeManagedAssemblies>
-    <ItemGroup>
-      <_CilicaInput Include="@(_CilicaAotAssembly)"
-                    Condition="('$(RunCilica)' == 'true' and ('$(CilicaAllAssemblies)' == 'true' or '%(_CilicaAotAssembly.CilicaItemGroup)' == 'Assembly')) or ('$(RunCilica)' != 'false' and '%(_CilicaAotAssembly.CilicaCompilerOutput)' != '')" />
-    </ItemGroup>
   </Target>
 
   <Target Name="_PrepareCilicaAssemblies" DependsOnTargets="_ResolveCilica">
@@ -127,38 +132,36 @@
       <Output TaskParameter="Filtered" ItemName="_CilicaAssembly" />
     </RemoveDuplicates>
     <ItemGroup>
+      <_CilicaAssembly Condition="'%(_CilicaAssembly.CilicaCompilerOutput)' == '' or '$(CilicaAllAssemblies)' == 'true'">
+        <CilicaArgs>$(_CilicaArgs)</CilicaArgs>
+        <CilicaWorkingDirectory>$(TargetDir)</CilicaWorkingDirectory>
+      </_CilicaAssembly>
       <_CilicaAssembly>
         <CilicaSourcePath>%(_CilicaAssembly.FullPath)</CilicaSourcePath>
-        <CilicaFilterArg>$(FilterUnmarkedArg)</CilicaFilterArg>
-        <CilicaFilterArg Condition="'$(_CilicaMode)' == 'aot' and '$(CilicaAllAssemblies)' != 'true' and '%(_CilicaAssembly.CilicaCompilerOutput)' != '' and '%(_CilicaAssembly.CilicaAllMethods)' == 'true'"></CilicaFilterArg>
-        <CilicaFilterArg Condition="'$(_CilicaMode)' == 'aot' and '$(CilicaAllAssemblies)' != 'true' and '%(_CilicaAssembly.CilicaCompilerOutput)' != '' and '%(_CilicaAssembly.CilicaAllMethods)' != 'true'">--filter-unmarked</CilicaFilterArg>
-        <CilicaCommandArgs>$(CilicaExtraArgs) $(_CilicaCompatibilityArgs)</CilicaCommandArgs>
-        <CilicaCommandArgs Condition="'$(_CilicaMode)' == 'aot' and '$(CilicaAllAssemblies)' != 'true' and '%(_CilicaAssembly.CilicaCompilerOutput)' != ''">%(_CilicaAssembly.CilicaExtraArgs) $(_CilicaCompatibilityArgs)</CilicaCommandArgs>
-        <CilicaSkipModuleInitializers Condition="'%(_CilicaAssembly.CilicaCompilerOutput)' == '' or '$(CilicaAllAssemblies)' == 'true'">$(CilicaSkipModuleInitializers)</CilicaSkipModuleInitializers>
-        <CilicaCommandArgs Condition="'%(_CilicaAssembly.CilicaSkipModuleInitializers)' == 'true' or ('$(_CilicaMode)' == 'aot' and '%(_CilicaAssembly.CilicaSkipModuleInitializers)' != 'false')">%(_CilicaAssembly.CilicaCommandArgs) --skip-module-initializers</CilicaCommandArgs>
-        <CilicaWorkingDirectory Condition="'%(_CilicaAssembly.CilicaWorkingDirectory)' == ''">$(TargetDir)</CilicaWorkingDirectory>
+        <!-- The CLI probes beside its input before searching -r. Keep project inputs away from CoreCLR files in bin. -->
+        <CilicaSourcePath Condition="'$(_CilicaMode)' == 'aot' and '%(_CilicaAssembly.ReferenceSourceTarget)' == 'ProjectReference' and '%(_CilicaAssembly.CilicaCompilerOutput)' == ''">$(_CilicaDirectory)refs/%(_CilicaAssembly.Filename)%(_CilicaAssembly.Extension)</CilicaSourcePath>
       </_CilicaAssembly>
+      <_CilicaLocalReference Include="@(_CilicaAssembly)" Condition="'%(_CilicaAssembly.CilicaSourcePath)' != '%(_CilicaAssembly.FullPath)'" />
+      <_CilicaLocalReference Include="@(_CilicaLocalReference->'%(RootDir)%(Directory)%(Filename).pdb'->Exists())" />
     </ItemGroup>
+    <Copy SourceFiles="@(_CilicaLocalReference)" DestinationFolder="$(_CilicaDirectory)refs" SkipUnchangedFiles="true">
+      <Output TaskParameter="CopiedFiles" ItemName="FileWrites" />
+    </Copy>
     <MakeDir Directories="$(_CilicaDirectory);$(TargetDir)" />
-    <WriteLinesToFile File="$(_CilicaDirectory)references" Lines="@(_CilicaAotAssembly->'%(FullPath)')"
-                      Overwrite="true" WriteOnlyWhenDifferent="true" Condition="'$(_CilicaMode)' == 'aot'" />
-    <PropertyGroup Condition="'$(_CilicaMode)' == 'aot'">
-      <ResolverPathsArg>$(ResolverPathsArg) --reference-list "$(_CilicaDirectory)references"</ResolverPathsArg>
-    </PropertyGroup>
-    <WriteLinesToFile File="$(_CilicaDirectory)options" Lines="$(CliOptimizerPath);$(FilterUnmarkedArg);$(CilicaExtraArgs);$(_CilicaCompatibilityArgs);@(AsmRefPaths);@(_CilicaInput);@(_CilicaAssembly->'%(CilicaFilterArg)|%(CilicaCommandArgs)|%(CilicaWorkingDirectory)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(_CilicaDirectory)options" Lines="$(CliOptimizerPath);$(_CilicaCompatibilityArgs);@(AsmRefPaths);@(_CilicaAssembly->'%(CilicaSourcePath)|%(CilicaArgs)|%(CilicaWorkingDirectory)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
 
   <Target Name="_OptimizeCilicaAssemblies">
     <WriteLinesToFile File="$(_CilicaDirectory)inputs"
-                      Lines="@(_CilicaInput->'%(FullPath)');@(_CilicaAotInput->'%(FullPath)');$(MSBuildAllProjects);$(MSBuildThisFileFullPath);$(CliOptimizerPath);$(_CilicaDirectory)options"
+                      Lines="@(_CilicaInput->'%(FullPath)');@(IlcReference->'%(FullPath)');$(MSBuildAllProjects);$(MSBuildThisFileFullPath);$(CliOptimizerPath);$(_CilicaDirectory)options"
                       Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
       <_CilicaWork Include="@(_CilicaAssembly->'$(MSBuildThisFileFullPath)')">
-        <AdditionalProperties>_CilicaInputPath=%(CilicaSourcePath);_CilicaOutputPath=%(CilicaOutputPath);FilterUnmarkedArg=%(CilicaFilterArg);CilicaExtraArgs=$([MSBuild]::Escape('%(CilicaCommandArgs)'));_CilicaWorkingDirectory=%(CilicaWorkingDirectory)</AdditionalProperties>
+        <AdditionalProperties>_CilicaInputPath=%(CilicaSourcePath);_CilicaOutputPath=%(CilicaOutputPath);_CilicaArgs=$([MSBuild]::Escape('%(CilicaArgs)'));_CilicaWorkingDirectory=%(CilicaWorkingDirectory)</AdditionalProperties>
       </_CilicaWork>
     </ItemGroup>
     <MSBuild Projects="@(_CilicaWork)" Targets="_OptimizeCilicaAssembly" BuildInParallel="true"
-             Properties="CliOptimizerPath=$(CliOptimizerPath);ResolverPathsArg=$(ResolverPathsArg);FilterUnmarkedArg=$(FilterUnmarkedArg);CilicaExtraArgs=$([MSBuild]::Escape('$(CilicaExtraArgs)'));_CilicaInputsFile=$(_CilicaDirectory)inputs" />
+             Properties="CliOptimizerPath=$(CliOptimizerPath);ResolverPathsArg=$(ResolverPathsArg);_CilicaCompatibilityArgs=$(_CilicaCompatibilityArgs);_CilicaInputsFile=$(_CilicaDirectory)inputs" />
   </Target>
 
   <Target Name="_ReadCilicaInputs">
@@ -176,7 +179,7 @@
     <Exec
       IgnoreExitCode="true"
       WorkingDirectory="$(_CilicaWorkingDirectory)"
-      Command='dotnet "$(CliOptimizerPath)" -i "$(_CilicaInputPath)" -o "$(_CilicaOutputPath)" $(ResolverPathsArg) $(FilterUnmarkedArg) $(CilicaExtraArgs)'
+      Command='dotnet "$(CliOptimizerPath)" -i "$(_CilicaInputPath)" -o "$(_CilicaOutputPath)" $(ResolverPathsArg) $(_CilicaArgs) $(_CilicaCompatibilityArgs)'
     >
       <Output TaskParameter="ExitCode" PropertyName="_CilicaExitCode" />
     </Exec>
@@ -188,11 +191,11 @@
       <_CilicaOutput Include="@(_CilicaInput->'%(CilicaOutputPath)')" Condition="Exists('%(_CilicaInput.CilicaOutputPath)')" />
       <_CilicaReplacedInput Include="@(_CilicaOutput->'%(CilicaOriginalPath)')" />
       <_CilicaReplacedInput Include="$([System.IO.Path]::ChangeExtension('%(_CilicaOutput.CilicaOriginalPath)', '.pdb'))" Condition="'%(_CilicaOutput.Extension)' != '.pdb'" />
-      <FileWrites Include="@(_CilicaOutput);$(_CilicaDirectory)options;$(_CilicaDirectory)inputs;$(_CilicaDirectory)references;@(_CilicaAssembly->'%(CilicaOutputPdb)')" />
+      <FileWrites Include="@(_CilicaOutput);$(_CilicaDirectory)options;$(_CilicaDirectory)inputs;@(_CilicaAssembly->'%(CilicaOutputPdb)')" />
     </ItemGroup>
   </Target>
 
-  <Target Name="_RunCilicaBuildAssemblies" AfterTargets="Compile"
+  <Target Name="_RunCilicaBuildAssemblies" AfterTargets="Compile" BeforeTargets="ComputeResolvedFilesToPublishList"
           Condition="'$(RunCilica)' == 'true' and '$(DesignTimeBuild)' != 'true' and ('$(PublishTrimmed)' != 'true' or '$(PublishAot)' == 'true') and ('$(_IsPublishing)' != 'true' or ('$(CilicaAllAssemblies)' != 'true' and '$(PublishAot)' != 'true'))"
           DependsOnTargets="_CollectCilicaBuildInputs;_PrepareCilicaAssemblies;_OptimizeCilicaAssemblies;_GetCilicaOutputs">
     <ItemGroup>
@@ -216,9 +219,9 @@
     </ItemGroup>
   </Target>
 
-  <Target Name="_RunCilicaAotAssemblies" AfterTargets="ComputeIlcCompileInputs"
-          Condition="'$(PublishAot)' == 'true'"
-          DependsOnTargets="_CollectCilicaAotInputs;_PrepareCilicaAssemblies;_OptimizeCilicaAssemblies;_GetCilicaOutputs">
+  <Target Name="_RunCilicaAotAssemblies" AfterTargets="_CollectCilicaAotInputs"
+          Condition="'@(_CilicaAotInput)' != ''"
+          DependsOnTargets="_PrepareCilicaAssemblies;_OptimizeCilicaAssemblies;_GetCilicaOutputs">
     <ItemGroup>
       <IlcCompileInput Remove="@(_CilicaReplacedInput)" />
       <IlcCompileInput Include="@(_CilicaOutput->WithMetadataValue('CilicaItemGroup', 'Assembly'))" />
