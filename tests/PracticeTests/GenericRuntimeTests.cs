@@ -7,6 +7,36 @@ using Cilica.Attributes;
 [Optimize]
 public class GenericRuntimeTests
 {
+    [Fact]
+    public void GenericWritesCanChangeFieldsReadThroughConcreteTypes()
+    {
+        var cell = new Cell<int> { Value = 42 };
+        Assert.Equal(42, ClearCell(cell, cell));
+        ValueTuple<int>[] items = [new(17)];
+        Assert.Equal(17, ClearItem(items, items));
+    }
+
+    sealed class Cell<T>
+    {
+        public T Value = default!;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int ClearCell<T>(Cell<int> source, Cell<T> target)
+    {
+        int before = source.Value;
+        target.Value = default!;
+        return before - source.Value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int ClearItem<T>(ValueTuple<int>[] source, T[] target)
+    {
+        int before = source[0].Item1;
+        target[0] = default!;
+        return before - source[0].Item1;
+    }
+
     [Theory, CheckCodeGenAfterRun]
     [InlineData(0)]
     [InlineData(1)]

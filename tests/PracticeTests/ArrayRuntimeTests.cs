@@ -44,4 +44,20 @@ public class ArrayRuntimeTests
         mutate();
         return (before, values[0]);
     }
+
+    [Fact]
+    public void GenericArrayStoresInvalidateConcreteReads()
+    {
+        int[] values = [42];
+        Assert.Equal(42, ClearAndMeasure(values, values));
+        Assert.Equal(0, values[0]);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int ClearAndMeasure<T>(int[] values, T[] target)
+    {
+        int before = values[0];
+        target[0] = default!;
+        return before - values[0];
+    }
 }

@@ -33,12 +33,14 @@ public class AliasAnalysis : IMethodAnalysis
             case (FieldAddrInst f1, FieldAddrInst f2): {
                 var field1 = ((FieldDefOrSpec)f1.Field).Definition;
                 var field2 = ((FieldDefOrSpec)f2.Field).Definition;
-                if (field1 == field2 && f1.Field.DeclaringType == f2.Field.DeclaringType) {
-                    return f1.IsStatic || MayAlias(f1.Obj, f2.Obj!);
+                if (field1 == field2) {
+                    if (f1.Field.DeclaringType == f2.Field.DeclaringType) {
+                        return f1.IsStatic || MayAlias(f1.Obj, f2.Obj!);
+                    }
+                    if (f1.Field.DeclaringType.IsUnboundGeneric || f2.Field.DeclaringType.IsUnboundGeneric) return true;
                 }
                 if (f1.IsStatic && f2.IsStatic) {
-                    if (field1.MappedData != null && field2.MappedData != null) return true;
-                    return field1 == field2 && (f1.Field.DeclaringType.IsUnboundGeneric || f2.Field.DeclaringType.IsUnboundGeneric);
+                    return field1.MappedData != null && field2.MappedData != null;
                 }
                 // Nested union fields and retyped byrefs can overlap even when
                 // their immediate declaring types and field names differ.
@@ -50,8 +52,8 @@ public class AliasAnalysis : IMethodAnalysis
                 return field1.HasLayoutOffset || field2.HasLayoutOffset;
             }
             case (FieldAddrInst f1, ArrayAddrInst a1): {
-                return f1.IsInstance && f1.Field.DeclaringType.IsValueType && 
-                       a1.ElemType.IsValueType && MayAlias(f1.Obj, a1);
+                return f1.IsInstance && f1.Field.DeclaringType.IsValueType &&
+                       (a1.ElemType.IsValueType || a1.ElemType is GenericParamType) && MayAlias(f1.Obj, a1);
             }
             case (LocalSlot l1, FieldAddrInst f1): {
                 return f1.IsInstance && f1.Field.DeclaringType.IsValueType && MayAlias(l1, f1.Obj);
@@ -64,6 +66,9 @@ public class AliasAnalysis : IMethodAnalysis
             }
             case (LocalSlot, ArrayAddrInst or Argument or Const): {
                 return false;
+            }
+            case (ConstInt i1, ConstInt i2): {
+                return i1.SignedStackValue == i2.SignedStackValue;
             }
             case (Const, Const): {
                 return v1.Equals(v2);
@@ -83,6 +88,10 @@ public class AliasAnalysis : IMethodAnalysis
             if (t1 is ArrayType && t2 is ArrayType) {
                 var e1 = t1.ElemType!;
                 var e2 = t2.ElemType!;
+
+                // A generic element can be the concrete element on the other access.
+                if (e1.IsUnboundGeneric || e2.IsUnboundGeneric) return true;
+                if (e1 is ArrayType && e2 is ArrayType) return MayTypesAlias(e1, e2);
 
                 // U[] and S[] may alias (e.g. int[] and uint[])
                 if (e1.Kind.IsInt() || e2.Kind.IsInt()) {
