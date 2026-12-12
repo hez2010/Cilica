@@ -20,7 +20,7 @@ internal class AggregationSink : LinqSink
             // goto hasData ? Exit : ThrowHelper
             builder.Throw(typeof(InvalidOperationException), builder.CreateEq(_hasData, ConstInt.CreateI(0)));
         }
-        Result = MapResult(builder, _accumulator!);
+        Result = _accumulator;
     }
 
     public override void EmitBody(IRBuilder builder, Value currItem, BodyLoopData loopData)
@@ -67,7 +67,8 @@ internal class AggregationSink : LinqSink
         int lambdaIdx = SubjectCall.NumArgs >= 3 ? 2 : 1;
         return builder.CreateLambdaInvoke(SubjectCall, lambdaIdx, currAccum, currItem);
     }
-    protected virtual Value MapResult(IRBuilder builder, Value accum)
+    // Aggregate invokes its result selector after the enumerator has been disposed.
+    public override Value MapResult(IRBuilder builder, Value accum)
     {
         if (SubjectCall.NumArgs >= 4) {
             return builder.CreateLambdaInvoke(SubjectCall, 3, accum);
@@ -98,10 +99,6 @@ internal class CountSink : AggregationSink
 
         var op = _mayBeLongSource ? BinaryOp.AddOvf : BinaryOp.Add;
         return builder.CreateBin(op, currAccum, inc);
-    }
-    protected override Value MapResult(IRBuilder builder, Value accum)
-    {
-        return accum;
     }
 }
 

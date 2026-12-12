@@ -43,6 +43,14 @@ public class LinqRuntimeTests
         Assert.Equal(1, new ObservedSequence().OfType<int>().First());
     }
 
+    [Fact]
+    public void AggregateDisposesBeforeInvokingResultSelector()
+    {
+        var source = new ObservedSequence();
+        int result = source.Aggregate(0, (sum, x) => sum + x, sum => source.Disposed ? sum : -1);
+        Assert.Equal(6, result);
+    }
+
     [DoNotOptimize]
     sealed class ObservedSequence : IEnumerable<int>, IEnumerator<int>
     {

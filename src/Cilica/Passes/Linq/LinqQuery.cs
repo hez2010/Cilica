@@ -15,6 +15,7 @@ internal abstract class LinqSink : LinqStageNode
 
     public virtual void EmitHead(IRBuilder builder, EstimatedSourceLen estimLen) { }
     public virtual void EmitTail(IRBuilder builder) { }
+    public virtual Value MapResult(IRBuilder builder, Value result) => result;
     public virtual bool HasDisposal => false;
     public virtual void EmitEnd(LoopBuilder loop) { }
     public abstract override void EmitBody(IRBuilder builder, Value currItem, BodyLoopData loopData);
@@ -146,13 +147,14 @@ internal abstract class LinqSourceNode : LinqStageNode
         if (sink is not LoopSink) {
             loop.InsertBefore(sink.SubjectCall);
             if (sink.Result is { } result) {
+                var continuation = new IRBuilder(sink.SubjectCall, InsertionDir.Before);
                 if (loopData.HasDisposal) {
                     var slot = sink.Method.CreateVar(result.ResultType, "lq_result", hardExposed: true);
                     loop.Exit.SetPosition(loop.Exit.Block);
                     loop.Exit.CreateStore(slot, result);
-                    result = new IRBuilder(sink.SubjectCall, InsertionDir.Before).CreateLoad(slot);
+                    result = continuation.CreateLoad(slot);
                 }
-                sink.SubjectCall.ReplaceUses(result);
+                sink.SubjectCall.ReplaceUses(sink.MapResult(continuation, result));
             }
         }
         DeleteSubject();
