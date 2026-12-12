@@ -13,6 +13,22 @@ using MethodBody = Cilica.IR.MethodBody;
 [Collection("ModuleResolver")]
 public class DeadCodeElimTests(ModuleResolverFixture fixture) : PassTestBase(fixture)
 {
+    [Theory]
+    [InlineData(BinaryOp.SDiv)]
+    [InlineData(BinaryOp.SRem)]
+    public void UnusedSignedDivisionByAllOnesRetainsOverflow(BinaryOp op)
+    {
+        var body = Utils.CreateTestMethod(_modResolver, PrimType.Void, PrimType.Int32);
+        var builder = new IRBuilder(body.CreateBlock());
+        builder.CreateBin(op, body.Args[0], ConstInt.Create(PrimType.UInt32, uint.MaxValue));
+        builder.CreateReturn();
+        Run(body, new DeadCodeElim());
+
+        var run = Utils.Compile<Action<int>>(body);
+        run(42);
+        Assert.Throws<OverflowException>(() => run(int.MinValue));
+    }
+
     [Fact]
     public void EliminationObservesCalleeChangesBetweenRuns()
     {

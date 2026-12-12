@@ -16,10 +16,13 @@ public class BinaryInst : Instruction
     }
     public override string InstName => Op.ToString().ToLower().Replace("ovf", ".ovf");
 
-    public override bool MayThrow =>
-        // (x / 0) or (x / -1, when x == INT_MIN) may throw
-        (Op is >= BinaryOp.SDiv and <= BinaryOp.URem && Right is not ConstInt { Value: not (0 or -1) }) ||
-        ChecksOverflow;
+    public override bool MayThrow => Op switch {
+        // Division and remainder can throw for a zero divisor. Signed operations
+        // can also overflow for INT_MIN / -1, even when -1 is typed as uint.MaxValue.
+        BinaryOp.SDiv or BinaryOp.SRem => Right is not ConstInt { SignedStackValue: not (0 or -1) },
+        BinaryOp.UDiv or BinaryOp.URem => Right is not ConstInt { Value: not 0 },
+        _ => ChecksOverflow
+    };
 
     public bool IsCommutative => Op.IsCommutative();
     public bool IsAssociative => Op.IsAssociative();
