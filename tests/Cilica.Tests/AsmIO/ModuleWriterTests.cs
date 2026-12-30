@@ -13,6 +13,50 @@ using Cilica.Util;
 public class ModuleWriterTests(ModuleResolverFixture fixture)
 {
     [Fact]
+    public void CreatedPropertyRoundTripsWithAccessorsAndDefaultValue()
+    {
+        using var directory = new TemporaryDirectory();
+        var module = CreateModule();
+        var owner = module.FindType(null, "TestMethods")!;
+        var field = owner.CreateField("_value", PrimType.Int32, System.Reflection.FieldAttributes.Static);
+        const System.Reflection.MethodAttributes flags = System.Reflection.MethodAttributes.Public |
+            System.Reflection.MethodAttributes.Static | System.Reflection.MethodAttributes.SpecialName;
+        var getter = owner.CreateMethod("get_Value", PrimType.Int32, [], flags);
+        var setter = owner.CreateMethod("set_Value", PrimType.Void, [new ParamDef(PrimType.Int32, "value")], flags);
+        var il = new ILAssembler();
+        il.Emit(ILCode.Ldsfld, field);
+        il.Emit(ILCode.Ret);
+        getter.ILBody = il.Assemble(null);
+        il = new ILAssembler();
+        il.Emit(ILCode.Ldarg_0);
+        il.Emit(ILCode.Stsfld, field);
+        il.Emit(ILCode.Ret);
+        setter.ILBody = il.Assemble(null);
+
+        var property = owner.CreateProperty("Value", new MethodSig(PrimType.Int32, []), getter, setter, defaultValue: 17);
+        Assert.Same(property, Assert.Single(owner.Properties));
+        Assert.Same(owner, property.DeclaringType);
+        Assert.False(property.Sig.IsInstance);
+        var path = Path.Combine(directory.Path, "properties.dll");
+        module.Save(path, savePdb: false);
+
+        var reflected = System.Reflection.Assembly.Load(File.ReadAllBytes(path)).GetType("TestMethods")!.GetProperty("Value")!;
+        reflected.SetValue(null, 42);
+        Assert.Equal(42, reflected.GetValue(null));
+        Assert.Equal(17, reflected.GetRawConstantValue());
+
+        using var resolver = new ModuleResolver();
+        resolver.AddTrustedSearchPaths();
+        var loaded = resolver.Load(path).FindType(null, "TestMethods")!;
+        var restored = Assert.Single(loaded.Properties);
+        Assert.Equal(property.Sig, restored.Sig);
+        Assert.Equal(17, restored.DefaultValue);
+        Assert.Same(loaded.FindMethod(getter.Name), restored.Getter);
+        Assert.Same(loaded.FindMethod(setter.Name), restored.Setter);
+        Assert.Throws<InvalidOperationException>(() => loaded.CreateProperty("Value", new MethodSig(PrimType.Int32, [], false)));
+    }
+
+    [Fact]
     public void ExplicitLayoutOffsetsApplyOnlyToInstanceFields()
     {
         using var directory = new TemporaryDirectory();

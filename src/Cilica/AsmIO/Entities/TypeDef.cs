@@ -183,6 +183,39 @@ public class TypeDef : TypeDefOrSpec
         return field;
     }
 
+    /// <summary> Creates a property and adds it to <see cref="Properties"/>. </summary>
+    /// <param name="sig"> The property type and index parameters, excluding the receiver and setter value.
+    /// Specify <see cref="MethodSig.IsInstance"/> if neither accessor is supplied. </param>
+    public PropertyDef CreateProperty(
+        string name, MethodSig sig, MethodDef? getter = null, MethodDef? setter = null,
+        MethodDef[]? otherAccessors = null, object? defaultValue = null, PropertyAttributes attribs = default)
+    {
+        Ensure.That(!sig.IsNull && sig.ReturnType.Type != PrimType.Void && !sig.IsGeneric &&
+            sig.CallConv == CallConvention.Managed && !sig.HasExplicitThis && sig.RequiredParameterCount == sig.ParamTypes.Count,
+            "Invalid property signature");
+        bool isInstance = sig.IsInstance ?? getter?.IsInstance ?? setter?.IsInstance
+            ?? throw new ArgumentException("Specify whether the property is an instance member", nameof(sig));
+
+        // Use the same signature header as properties read from metadata.
+        var header = new SignatureHeader(SignatureKind.Property, default, isInstance ? SignatureAttributes.Instance : 0);
+        var propSig = new MethodSig(sig.ReturnType, sig.ParamTypes, header);
+        Ensure.That(!Properties.Exists(p => p.Name == name && p.Sig.Equals(propSig)),
+            "A property with the same signature already exists");
+
+        bool IsAccessor(MethodDef method) => method.DeclaringType == this && Methods.Contains(method);
+        Ensure.That(getter == null || IsAccessor(getter) && propSig.Matches(getter), "Invalid property getter");
+        if (setter != null) {
+            var setterSig = new MethodSig(setter.ReturnSig, [.. sig.ParamTypes, sig.ReturnType], isInstance);
+            Ensure.That(IsAccessor(setter) && setter.ReturnType == PrimType.Void && setterSig.Matches(setter), "Invalid property setter");
+        }
+        Ensure.That(otherAccessors == null || otherAccessors.All(IsAccessor), "Invalid property accessor");
+
+        if (defaultValue != null) attribs |= PropertyAttributes.HasDefault;
+        var property = new PropertyDef(this, name, propSig, getter, setter, otherAccessors, defaultValue, attribs);
+        Properties.Add(property);
+        return property;
+    }
+
     public TypeDef CreateNestedType(
         string name, TypeAttributes attribs = TypeAttributes.Public,
         GenericParamType[]? genericParams = null,

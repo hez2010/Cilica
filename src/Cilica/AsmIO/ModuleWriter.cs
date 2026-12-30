@@ -329,6 +329,9 @@ internal partial class ModuleWriter
         foreach (var otherAcc in prop.OtherAccessors) {
             Link(handle, otherAcc, MethodSemanticsAttributes.Other);
         }
+        if (prop.Attribs.HasFlag(PropertyAttributes.HasDefault)) {
+            _builder.AddConstant(handle, prop.DefaultValue);
+        }
         EmitCustomAttribs(handle, prop.GetCustomAttribs());
 
         return handle;
