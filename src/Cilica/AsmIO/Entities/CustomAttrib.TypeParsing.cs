@@ -1,212 +1,114 @@
 namespace Cilica.AsmIO;
 
-using System.Reflection;
-using System.Text.RegularExpressions;
+using System.Reflection.Metadata;
 
 partial class CustomAttrib
 {
-    // Adapted from AstParser.ParseType(). This roughly follows the grammar in:
-    // - https://learn.microsoft.com/en-us/dotnet/framework/reflection-and-codedom/specifying-fully-qualified-type-names
-    // - https://github.com/dotnet/runtime/blob/main/src/libraries/Common/src/System/Reflection/TypeNameParser.cs
-    //
-    // "NS.A`1+B`1[int[], int][]&"  ->  "NS.A.B<int[], int>[]&"
-    // "System.Collections.Generic.List`1+Enumerator[[System.String, System.Runtime, Version=6.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a]][], System.Collections, Version=6.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a"
     public static TypeDesc ParseSerializedType(ModuleDef module, string str)
     {
-        int pos = 0;
-        return ParseType().Resolve(module);
-
-        ParsedType ParseType()
-        {
-            int numGenArgs = 0;
-            var type = new ParsedType() { Name = ScanName(ref numGenArgs) };
-
-            // Nested types
-            while (Match('+')) {
-                string childName = ScanName(ref numGenArgs);
-                type = new ParsedType() { Inner = type, Name = childName, Kind = PartKind.Nested };
-            }
-            // Generic arguments
-            if (numGenArgs > 0 && Match('[')) {
-                type.GenArgs = new List<ParsedType>();
-                for (int i = 0; i < numGenArgs; i++) {
-                    if (i != 0) Expect(',');
-                    type.GenArgs.Add(ParseArgType());
-                }
-                Expect(']');
-            }
-            // Compound types (array, pointer, byref)
-            while (true) {
-                if (Match('[')) {
-                    // TODO: multi dim arrays
-                    Expect(']');
-                    type = new ParsedType() { Inner = type, Kind = PartKind.Array };
-                } else if (Match('*') || Match('&')) {
-                    type = new ParsedType() { Inner = type, Kind = (PartKind)str[pos - 1] };
-                } else {
-                    break;
-                }
-            }
-
-            if (Match(',')) {
-                int asmNameStart = pos;
-                do {
-                    int dummy = 0;
-                    ScanName(ref dummy);
-
-                    if (Match('=')) {
-                        ScanName(ref dummy);
-                    }
-                } while (Match(','));
-
-                type.AsmName = new AssemblyName(str[asmNameStart..pos]);
-            }
-            return type;
+        if (!TypeName.TryParse(str, out var name)) {
+            throw new FormatException($"Invalid serialized type name '{str}'.");
         }
-        ParsedType ParseArgType()
+        return Resolve(name);
+
+        TypeDesc Resolve(TypeName type, ModuleDef? genericScope = null)
         {
-            if (Match('[')) {
-                var type = ParseType();
-                Expect(']');
-                return type;
-            }
-            return ParseType();
-        }
-        bool Match(char ch)
-        {
-            if (pos < str.Length && str[pos] == ch) {
-                pos++;
-                return true;
-            }
-            return false;
-        }
-        void Expect(char ch)
-        {
-            if (pos >= str.Length || str[pos] != ch) {
-                throw Error($"Expected '{ch}'");
-            }
-            pos++;
-        }
-        string ScanName(ref int numGenArgs)
-        {
-            int len = str.AsSpan(pos).IndexOfAny("[],&*+=");
-            if (len < 0) {
-                len = str.Length - pos;
-            } else if (len == 0) {
-                throw Error("Expected identifier");
-            }
-            Debug.Assert(str[len - 1] != '\\'); // TODO: handle escaping
-
-            string val = str.Substring(pos, len);
-            pos += len;
-
-            int backtickIdx = val.IndexOf('`');
-            if (backtickIdx >= 0) {
-                numGenArgs += int.Parse(val.AsSpan(backtickIdx + 1));
-            }
-            return val;
-        }
-        Exception Error(string msg)
-            => new FormatException($"Failed to parse serialized type name: {msg} (for '{str}' at {pos})");
-    }
-
-    class ParsedType
-    {
-        public string Name = null!;
-        public AssemblyName? AsmName;
-        public ParsedType? Inner;
-        public List<ParsedType>? GenArgs;
-        public PartKind Kind = PartKind.DefOrSpec;
-
-        public TypeDesc Resolve(ModuleDef scope)
-        {
-            if (AsmName != null) {
-                scope = scope.Resolver.Resolve(AsmName, throwIfNotFound: true);
+            if (type.IsSimple) return ResolveDefinition(type, genericScope);
+            if (type.IsConstructedGenericType) {
+                var def = ResolveDefinition(type.GetGenericTypeDefinition(), genericScope);
+                return def.GetSpec([.. type.GetGenericArguments().Select(arg => Resolve(arg, def.Module))]);
             }
 
-            if (Kind == PartKind.DefOrSpec) {
-                return ResolveSpec(ResolveDef(scope), scope);
-            }
-            var type = Inner!.Resolve(scope);
-
-            if (Kind == PartKind.Nested) {
-                var def = (type as TypeDef)?.FindNestedType(Name);
-                return ResolveSpec(def, scope);
-            }
-            return Kind switch {
-                PartKind.Array => type.CreateArray(),
-                PartKind.Ref => type.CreateByref(),
-                PartKind.Ptr => type.CreatePointer(),
-            };
+            var element = Resolve(type.GetElementType(), genericScope);
+            if (type.IsSZArray) return element.CreateArray();
+            if (type.IsArray) return new MDArrayType(element, type.GetArrayRank(), [], []);
+            return type.IsPointer ? element.CreatePointer() : element.CreateByref();
         }
 
-        private TypeDef? ResolveDef(ModuleDef scope)
+        TypeDef ResolveDefinition(TypeName type, ModuleDef? genericScope)
         {
-            int nsIdx = Name.LastIndexOf('.');
-            string? typeNs = nsIdx < 0 ? null : Name[0..nsIdx];
-            string typeName = nsIdx < 0 ? Name : Name[(nsIdx + 1)..];
-            return scope.FindType(typeNs, typeName);
-        }
-        private TypeDesc ResolveSpec(TypeDef? type, ModuleDef scope)
-        {
-            if (type == null) {
-                throw new FormatException($"Could not find type '{Name}'");
+            string name = TypeName.Unescape(type.Name);
+            TypeDef? def;
+            if (type.IsNested) {
+                def = ResolveDefinition(type.DeclaringType, genericScope).FindNestedType(name);
+            } else {
+                string? ns = string.IsNullOrEmpty(type.Namespace) ? null : TypeName.Unescape(type.Namespace);
+                // C# leaves types local to the attributed module unqualified even inside an external generic.
+                def = type.AssemblyName is { } assembly
+                    ? module.Resolver.Resolve(assembly.Name).FindType(ns, name)
+                    : module.FindType(ns, name) ?? genericScope?.FindType(ns, name);
             }
-            if (GenArgs != null) {
-                var args = GenArgs.Select(p => p.Resolve(scope)).ToImmutableArray();
-                return type.GetSpec(args);
-            }
-            return type;
+            return def ?? throw new FormatException($"Could not find type '{type.FullName}'.");
         }
     }
-    enum PartKind { DefOrSpec, Nested = '+', Array = '[', Ref = '&', Ptr = '*' }
 
-    public static string SerializeType(TypeDesc type)
+    public static string SerializeType(TypeDesc type) => SerializeType(type, coreLib: null);
+
+    private static string SerializeType(TypeDesc type, ModuleDef? coreLib)
     {
         var sb = new StringBuilder();
-        Print(type);
+        PrintType(type);
         return sb.ToString();
 
-        void Print(TypeDesc type)
+        // A blob can be attached to any module. Qualify each complete type, including generic arguments.
+        void PrintType(TypeDesc type)
+        {
+            var module = PrintName(type);
+            if (coreLib != null) {
+                sb.Append(", ").Append((module ?? coreLib).AsmName.FullName);
+            }
+        }
+
+        ModuleDef? PrintName(TypeDesc type)
         {
             switch (type) {
+                case PrimType:
+                    sb.Append("System.").Append(type.Name);
+                    return null;
                 case TypeDef def: {
                     if (def.DeclaringType != null) {
-                        Print(def.DeclaringType);
+                        PrintName(def.DeclaringType);
                         sb.Append('+');
                     } else if (type.Namespace != null) {
                         PrintEscaped(type.Namespace);
                         sb.Append('.');
                     }
                     PrintEscaped(type.Name);
-                    break;
+                    return def.Module;
                 }
                 case TypeSpec spec: {
-                    Print(spec.Definition);
-                    Ensure.That(spec.Name.Contains('`'), "Generic type name must end with a backtick followed by the number of generic parameters.");
+                    PrintName(spec.Definition);
                     sb.Append('[');
                     for (int i = 0; i < spec.GenericParams.Count; i++) {
                         if (i != 0) sb.Append(',');
-                        Print(spec.GenericParams[i]);
+                        if (coreLib != null) sb.Append('[');
+                        PrintType(spec.GenericParams[i]);
+                        if (coreLib != null) sb.Append(']');
                     }
                     sb.Append(']');
-                    break;
+                    return spec.Module;
                 }
                 case CompoundType compound: {
-                    Print(compound.ElemType);
-                    sb.Append(type switch { ArrayType => "[]", ByrefType => "&", PointerType => "*" });
-                    break;
+                    var module = PrintName(compound.ElemType);
+                    sb.Append(type switch {
+                        ArrayType => "[]",
+                        MDArrayType { Rank: 1 } => "[*]",
+                        MDArrayType array => $"[{new string(',', array.Rank - 1)}]",
+                        ByrefType => "&",
+                        PointerType => "*"
+                    });
+                    return module;
                 }
                 default: throw new NotSupportedException();
             }
         }
+
         void PrintEscaped(string str)
         {
-            // Escape rare special characters
-            if (str.AsSpan().IndexOfAny("[],&*+=") >= 0) {
-                str = Regex.Replace(str, @"[\[\]\,\&\*\+\=]", @"\$0");
+            foreach (char ch in str) {
+                if (ch is '\\' or '[' or ']' or ',' or '&' or '*' or '+') sb.Append('\\');
+                sb.Append(ch);
             }
-            sb.Append(str);
         }
     }
 }

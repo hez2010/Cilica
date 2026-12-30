@@ -45,16 +45,14 @@ partial class CustomAttrib
 
         var builder = ImmutableArray.CreateBuilder<CustomAttribProp>(count);
         for (int i = 0; i < count; i++) {
-            const byte kField = 0x53, kProp = 0x54;
-
-            byte memberType = reader.ReadByte();
-            if (memberType is not (kField or kProp)) {
+            var kind = (CustomAttributeNamedArgumentKind)reader.ReadByte();
+            if (kind is not (CustomAttributeNamedArgumentKind.Field or CustomAttributeNamedArgumentKind.Property)) {
                 throw new BadImageFormatException();
             }
             var propType = DecodeElementType(ref reader);
 
             builder.Add(new CustomAttribProp() {
-                IsField = memberType == kField,
+                IsField = kind == CustomAttributeNamedArgumentKind.Field,
                 Type = propType,
                 Name = reader.ReadSerializedString()!,
                 Value = DecodeElement(ref reader, propType)
@@ -92,21 +90,28 @@ partial class CustomAttrib
     private object? DecodeElement(ref BlobReader reader, TypeDesc type)
     {
         var sys = _parentModule!.Resolver.SysTypes;
-        if (type is ArrayType) {
+        if (type is ArrayType arrayType) {
             int numElems = reader.ReadInt32();
             if (numElems < 0) {
                 return null;
             }
-            var elemType = GetRealType(type.ElemType!, sys);
+            var elemType = GetRealType(arrayType.ElemType, sys);
             var array = Array.CreateInstance(elemType, numElems);
             for (int i = 0; i < numElems; i++) {
-                array.SetValue(DecodeElement(ref reader, type.ElemType!), i);
+                array.SetValue(DecodeElement(ref reader, arrayType.ElemType), i);
             }
             return array;
         }
         if (type == sys.Type) {
             string? typeName = reader.ReadSerializedString();
-            return ParseSerializedType(_parentModule!, typeName!);
+            return typeName == null ? null : ParseSerializedType(_parentModule, typeName);
+        }
+        if (type == PrimType.Object) {
+            var boxedType = DecodeElementType(ref reader);
+            var value = DecodeElement(ref reader, boxedType);
+            return (boxedType.ElemType ?? boxedType).IsEnum
+                ? new CustomAttributeTypedArgument<TypeDesc>(boxedType, value)
+                : value;
         }
 #pragma warning disable format
         return type.Kind switch {
@@ -123,8 +128,6 @@ partial class CustomAttrib
             TypeKind.Single => reader.ReadSingle(),
             TypeKind.Double => reader.ReadDouble(),
             TypeKind.String => reader.ReadSerializedString(),
-            // Boxed value
-            _ when type == PrimType.Object => DecodeElement(ref reader, DecodeElementType(ref reader)),
             _ => throw new BadImageFormatException()
         };
     }
@@ -145,6 +148,7 @@ partial class CustomAttrib
             TypeKind.Double => typeof(Double),
             TypeKind.String => typeof(String),
             _ when type == sys.Type => typeof(TypeDesc),
+            _ when type == PrimType.Object => typeof(object),
             _ => throw new InvalidOperationException()
         };
 #pragma warning restore format
