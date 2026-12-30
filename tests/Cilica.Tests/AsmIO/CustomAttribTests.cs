@@ -26,6 +26,28 @@ public class CustomAttribTests
     public void DecodeCase1() => CheckArguments(_modResolver, ReadAttribute());
 
     [Fact]
+    public void UnqualifiedGenericArgumentsCanReferToLocalAndCoreTypes()
+    {
+        var module = _modResolver.Resolve("TestAsm");
+        var type = CustomAttrib.ParseSerializedType(module,
+            "System.Collections.Generic.Dictionary`2[System.String,CustomAttribs[]], System.Private.CoreLib");
+
+        var local = module.FindType(null, "CustomAttribs")!;
+        var dictionary = _modResolver.Import(typeof(Dictionary<,>));
+        Assert.Equal(dictionary.GetSpec([_modResolver.SysTypes.String, local.CreateArray()]), type);
+    }
+
+    [Fact]
+    public void NestedArgumentResolvesInGenericTypeAssembly()
+    {
+        var module = _modResolver.Resolve("TestAsm");
+        var type = CustomAttrib.ParseSerializedType(module,
+            $"{typeof(Settings<>).FullName}[{typeof(OptionsAttribute).FullName}], Cilica.Tests");
+
+        Assert.Equal(_modResolver.Import(typeof(Settings<OptionsAttribute>)), type);
+    }
+
+    [Fact]
     public void ReencodeDecodedArguments()
     {
         var original = ReadAttribute();

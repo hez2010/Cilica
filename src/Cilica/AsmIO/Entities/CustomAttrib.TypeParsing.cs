@@ -11,30 +11,32 @@ partial class CustomAttrib
         }
         return Resolve(name);
 
-        TypeDesc Resolve(TypeName type)
+        TypeDesc Resolve(TypeName type, ModuleDef? genericScope = null)
         {
-            if (type.IsSimple) return ResolveDefinition(type);
+            if (type.IsSimple) return ResolveDefinition(type, genericScope);
             if (type.IsConstructedGenericType) {
-                var def = ResolveDefinition(type.GetGenericTypeDefinition());
-                return def.GetSpec([.. type.GetGenericArguments().Select(Resolve)]);
+                var def = ResolveDefinition(type.GetGenericTypeDefinition(), genericScope);
+                return def.GetSpec([.. type.GetGenericArguments().Select(arg => Resolve(arg, def.Module))]);
             }
 
-            var element = Resolve(type.GetElementType());
+            var element = Resolve(type.GetElementType(), genericScope);
             if (type.IsSZArray) return element.CreateArray();
             if (type.IsArray) return new MDArrayType(element, type.GetArrayRank(), [], []);
             return type.IsPointer ? element.CreatePointer() : element.CreateByref();
         }
 
-        TypeDef ResolveDefinition(TypeName type)
+        TypeDef ResolveDefinition(TypeName type, ModuleDef? genericScope)
         {
             string name = TypeName.Unescape(type.Name);
             TypeDef? def;
             if (type.IsNested) {
-                def = ResolveDefinition(type.DeclaringType).FindNestedType(name);
+                def = ResolveDefinition(type.DeclaringType, genericScope).FindNestedType(name);
             } else {
-                var scope = type.AssemblyName is { } assembly ? module.Resolver.Resolve(assembly.Name) : module;
                 string? ns = string.IsNullOrEmpty(type.Namespace) ? null : TypeName.Unescape(type.Namespace);
-                def = scope.FindType(ns, name);
+                // C# leaves types local to the attributed module unqualified even inside an external generic.
+                def = type.AssemblyName is { } assembly
+                    ? module.Resolver.Resolve(assembly.Name).FindType(ns, name)
+                    : module.FindType(ns, name) ?? genericScope?.FindType(ns, name);
             }
             return def ?? throw new FormatException($"Could not find type '{type.FullName}'.");
         }
