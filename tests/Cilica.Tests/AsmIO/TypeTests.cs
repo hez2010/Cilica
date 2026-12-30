@@ -50,6 +50,29 @@ public class TypeTests
         _modResolver = mrf.Resolver;
     }
 
+    [Fact]
+    public void CreatePropertyAllowsOverloadedIndexersAndRejectsInvalidAccessors()
+    {
+        var module = _modResolver.Create("Indexers_" + Guid.NewGuid().ToString("N"));
+        var owner = module.CreateType(null, "Container");
+        var getter = owner.CreateMethod("get_Item", PrimType.Int32, [new ParamDef(owner, "this"), new ParamDef(PrimType.String, "key")]);
+        var setter = owner.CreateMethod("set_Item", PrimType.Void,
+            [new ParamDef(owner, "this"), new ParamDef(PrimType.Int32, "index"), new ParamDef(PrimType.Int32, "value")]);
+        var byKey = new MethodSig(PrimType.Int32, [PrimType.String]);
+        var byIndex = new MethodSig(PrimType.Int32, [PrimType.Int32]);
+
+        Assert.Throws<InvalidOperationException>(() => owner.CreateProperty("Item", byKey, getter, setter));
+        Assert.Throws<InvalidOperationException>(() => owner.CreateProperty("Item", byIndex, getter));
+        var other = module.CreateType(null, "Other");
+        Assert.Throws<InvalidOperationException>(() => other.CreateProperty("Item", byKey, getter));
+        Assert.Empty(other.Properties);
+
+        Assert.True(owner.CreateProperty("Item", byKey, getter).Sig.IsInstance);
+        Assert.True(owner.CreateProperty("Item", byIndex, setter: setter).Sig.IsInstance);
+        Assert.Throws<InvalidOperationException>(() => owner.CreateProperty("Item", byIndex, setter: setter));
+        Assert.Equal(2, owner.Properties.Count);
+    }
+
     [Theory]
     [InlineData(typeof(int), false)]
     [InlineData(typeof(ValueTuple<int>), false)]
