@@ -8,31 +8,76 @@ partial class DebugSymbolStore
     internal virtual void Write(PdbBuilder builder)
     {
         var tb = builder.TableBuilder;
-        var emptySymbols = new MethodDebugSymbols() { Document = null, SequencePoints = [] };
+        var emptySymbols = new MethodDebugSymbols();
 
         // Create method symbols
         foreach (var method in Module.MethodDefs()) {
-            // TODO: avoid wasteful materialization of MethodDebugSymbols when possible
-            // if (!_methodSymbols.TryGetValue(method, out var symbols)) { }
-            var symbols = method.GetDebugSymbols() ?? emptySymbols;
+            var symbols = GetMethodSymbols(method) ?? emptySymbols;
+            var methodHandle = builder.GetHandle(method);
 
             var handle = tb.AddMethodDebugInformation(
                 builder.GetHandle(symbols.Document),
-                EncodeSequencePoints(builder, symbols)
+                EncodeSequencePoints(builder, symbols, builder.ModWriter.GetLocalSignature(methodHandle))
             );
-            Debug.Assert(MetadataTokens.GetRowNumber(handle) == MetadataTokens.GetRowNumber(builder.GetHandle(method)));
+            Debug.Assert(MetadataTokens.GetRowNumber(handle) == MetadataTokens.GetRowNumber(methodHandle));
 
+            if (symbols.LocalScopes.Count != 0) {
+                WriteLocalScopes(tb, methodHandle, method.ILBody, symbols.LocalScopes);
+            }
             if (symbols.StateMachineKickoffMethod != null) {
-                tb.AddStateMachineMethod(
-                    builder.GetHandle(method),
-                    builder.GetHandle(symbols.StateMachineKickoffMethod)
-                );
+                tb.AddStateMachineMethod(methodHandle, builder.GetHandle(symbols.StateMachineKickoffMethod));
             }
         }
     }
 
+    private static void WriteLocalScopes(
+        MetadataBuilder tb, MethodDefinitionHandle method, ILMethodBody? body, List<DebugLocalScope> scopes)
+    {
+        Ensure.That(body != null, "Local scopes require a method body");
+        int codeSize = body.Instructions[^1].GetEndOffset();
+        HashSet<int>? boundaries = null;
+        bool IsBoundary(int offset) => offset == 0 || offset == codeSize ||
+            (boundaries ??= body.Instructions.Select(inst => inst.Offset).ToHashSet()).Contains(offset);
 
-    private BlobHandle EncodeSequencePoints(PdbBuilder builder, MethodDebugSymbols symbols)
+        // Portable PDB scopes are ordered outermost first for a given start
+        // offset. The first scope must cover the entire method.
+        IEnumerable<DebugLocalScope> ordered = scopes;
+        if (scopes.Count > 1) {
+            ordered = scopes.OrderBy(s => s.StartOffset).ThenByDescending(s => s.EndOffset ?? codeSize);
+        }
+        var ends = new Stack<int>();
+        foreach (var scope in ordered) {
+            int start = scope.StartOffset, end = scope.EndOffset ?? codeSize;
+            Ensure.That(start < end && IsBoundary(start) && IsBoundary(end), "Invalid local scope range");
+            if (ends.Count == 0 && (start != 0 || end != codeSize)) {
+                AddScope(0, codeSize);
+                ends.Push(codeSize);
+            }
+            while (ends.Count > 0 && start >= ends.Peek()) ends.Pop();
+            Ensure.That(ends.Count == 0 || end <= ends.Peek(), "Local scopes must be nested or disjoint");
+            ends.Push(end);
+            AddScope(start, end);
+
+            if (scope.Variables.Count == 0) continue;
+            var slots = new HashSet<int>();
+            var names = new HashSet<string>();
+            foreach (var variable in scope.Variables) {
+                Ensure.That((uint)variable.Index < (uint)body.Locals.Length, "Local slot is outside the method signature");
+                Ensure.That(slots.Add(variable.Index) && names.Add(variable.Name), "Duplicate local slot or name in scope");
+                tb.AddLocalVariable(variable.Attributes, variable.Index, tb.GetOrAddString(variable.Name));
+            }
+        }
+
+        void AddScope(int start, int end)
+        {
+            // Empty scopes point at the next variable row. No local constants are emitted.
+            var first = MetadataTokens.LocalVariableHandle(tb.GetRowCount(TableIndex.LocalVariable) + 1);
+            tb.AddLocalScope(method, default, first, MetadataTokens.LocalConstantHandle(1), start, end - start);
+        }
+    }
+
+    private static BlobHandle EncodeSequencePoints(
+        PdbBuilder builder, MethodDebugSymbols symbols, StandaloneSignatureHandle localSignature)
     {
         var points = symbols.SequencePoints.AsSpan();
         if (points.Length == 0) return default;
@@ -40,7 +85,7 @@ partial class DebugSymbolStore
         var blob = new BlobBuilder();
 
         // Header
-        blob.WriteCompressedInteger(0); // Local Sig RID
+        blob.WriteCompressedInteger(MetadataTokens.GetRowNumber(localSignature));
         if (symbols.Document == null) {
             int docRid = MetadataTokens.GetRowNumber(builder.GetHandle(points[0].Document));
             blob.WriteCompressedInteger(docRid);

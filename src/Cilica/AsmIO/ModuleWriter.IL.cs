@@ -5,8 +5,17 @@ using System.Reflection.Metadata.Ecma335;
 
 partial class ModuleWriter
 {
+    // One entry per MethodDef, including methods without a body. The PDB must
+    // reference the exact StandAloneSig row emitted into the method header.
+    readonly List<StandaloneSignatureHandle> _localSignatures = [];
+
+    internal StandaloneSignatureHandle GetLocalSignature(MethodDefinitionHandle method)
+        => _localSignatures[MetadataTokens.GetRowNumber(method) - 1];
+
     private int EmitMethodBodyRVA(ILMethodBody? body)
     {
+        var localSignature = body == null ? default : EncodeLocalVars(body.Locals);
+        _localSignatures.Add(localSignature);
         if (body == null) {
             return -1;
         }
@@ -16,7 +25,7 @@ partial class ModuleWriter
             body.MaxStack,
             body.ExceptionClauses.Length,
             hasSmallExceptionRegions: false, // TODO
-            localVariablesSignature: EncodeLocalVars(body.Locals),
+            localVariablesSignature: localSignature,
             attributes: body.InitLocals ? MethodBodyAttributes.InitLocals : 0,
             hasDynamicStackAllocation: body.Instructions.Any(inst => inst.OpCode == ILCode.Localloc)
         );
