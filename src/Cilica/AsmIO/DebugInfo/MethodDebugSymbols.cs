@@ -1,9 +1,12 @@
 namespace Cilica.AsmIO;
 
+using System.Reflection.Metadata;
+
 public class MethodDebugSymbols
 {
-    public required DebugSourceDocument? Document { get; init; }
-    public required List<SequencePoint> SequencePoints { get; init; }
+    public DebugSourceDocument? Document { get; init; }
+    public List<SequencePoint> SequencePoints { get; init; } = [];
+    public List<DebugLocalScope> LocalScopes { get; init; } = [];
     public MethodDef? StateMachineKickoffMethod { get; init; }
 
     /// <summary> Finds the last sequence point at or before <paramref name="offset"/>, or -1 if none exists. </summary>
@@ -24,6 +27,17 @@ public class MethodDebugSymbols
         return end - 1;
     }
 }
+
+/// <summary> A lexical scope in IL byte offsets. The end is exclusive and defaults to the end of the method. </summary>
+public class DebugLocalScope
+{
+    public int StartOffset { get; init; }
+    public int? EndOffset { get; init; }
+    public List<DebugLocalVariable> Variables { get; init; } = [];
+}
+
+/// <param name="Index"> The slot in <see cref="ILMethodBody.Locals"/> after IL assembly. </param>
+public readonly record struct DebugLocalVariable(int Index, string Name, LocalVariableAttributes Attributes = default);
 
 public record struct SequencePoint
 {

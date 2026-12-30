@@ -456,6 +456,127 @@ public class ModuleWriterTests(ModuleResolverFixture fixture)
     }
 
     [Fact]
+    public void PortablePdbLocalsRoundTripWithScopesAndEmittedSignature()
+    {
+        using var directory = new TemporaryDirectory();
+        var module = CreateModule(symbols: true);
+        var method = module.MethodDefs().Single();
+        var result = new ILVariable(PrimType.Int32, -1);
+        var temp = new ILVariable(PrimType.Int32, -1);
+        var il = new ILAssembler();
+        il.EmitLdcI4(21);
+        il.EmitStore(temp);
+        il.EmitLoad(temp);
+        il.EmitStore(result);
+        il.EmitLoad(result);
+        il.EmitLoad(result);
+        il.Emit(ILCode.Add);
+        il.Emit(ILCode.Ret);
+        method.ILBody = il.Assemble(null);
+        int split = method.ILBody.Instructions[3].Offset;
+        int size = method.ILBody.GetCodeSize();
+        var symbols = method.GetDebugSymbols()!;
+        symbols.LocalScopes.AddRange([
+            new() { StartOffset = split, Variables = [new(temp.Index, "second")] },
+            new() { EndOffset = split, Variables = [new(temp.Index, "first", LocalVariableAttributes.DebuggerHidden)] },
+            new() { Variables = [new(result.Index, "result")] }
+        ]);
+        string path = Path.Combine(directory.Path, "locals.dll");
+        module.Save(path, savePdb: true);
+
+        for (int pass = 0; pass < 2; pass++) {
+            using var pe = new PEReader(File.OpenRead(path));
+            var metadata = pe.GetMetadataReader();
+            var handle = metadata.MethodDefinitions.Single(h => metadata.GetString(metadata.GetMethodDefinition(h).Name) == "Run");
+            var body = pe.GetMethodBody(metadata.GetMethodDefinition(handle).RelativeVirtualAddress);
+            using var provider = MetadataReaderProvider.FromPortablePdbStream(File.OpenRead(Path.ChangeExtension(path, ".pdb")));
+            var pdb = provider.GetMetadataReader();
+            var info = pdb.GetMethodDebugInformation(handle);
+            Assert.False(body.LocalSignature.IsNil);
+            Assert.Equal(body.LocalSignature, info.LocalSignature);
+            Assert.Equal(42, info.GetSequencePoints().Single().StartLine);
+            var scopes = pdb.GetLocalScopes(handle).Select(pdb.GetLocalScope).ToArray();
+            Assert.Equal([(0, size), (0, split), (split, size)], scopes.Select(s => (s.StartOffset, s.EndOffset)));
+            var locals = scopes.Select(s => pdb.GetLocalVariable(s.GetLocalVariables().Single())).ToArray();
+            Assert.Equal(["result", "first", "second"], locals.Select(v => pdb.GetString(v.Name)));
+            Assert.Equal([result.Index, temp.Index, temp.Index], locals.Select(v => v.Index));
+            Assert.Equal(LocalVariableAttributes.DebuggerHidden, locals[1].Attributes);
+
+            if (pass == 0) {
+                using var resolver = new ModuleResolver();
+                resolver.AddTrustedSearchPaths();
+                var loaded = resolver.Load(path);
+                var run = loaded.MethodDefs().Single();
+                // Shift both the method and its standalone signature to a new row.
+                var before = run.DeclaringType.CreateMethod("Before", PrimType.Int32, [], run.Attribs);
+                before.ILBody = run.ILBody;
+                run.DeclaringType.Methods.Remove(run);
+                run.DeclaringType.Methods.Add(run);
+                path = Path.Combine(directory.Path, "rewritten.dll");
+                loaded.Save(path, savePdb: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void LocalScopesWithoutSequencePointsCanBeLoadedAndCleared()
+    {
+        using var directory = new TemporaryDirectory();
+        var module = CreateModule();
+        var method = module.MethodDefs().Single();
+        method.ILBody!.Locals = [new ILVariable(PrimType.Int32, 0)];
+        int start = method.ILBody.Instructions[^1].Offset;
+        module.GetDebugSymbols(create: true)!.SetMethodSymbols(method, new() {
+            LocalScopes = [new() { StartOffset = start, Variables = [new(0, "value")] }]
+        });
+        string path = Path.Combine(directory.Path, "locals.dll");
+        module.Save(path, savePdb: true);
+
+        using var resolver = new ModuleResolver();
+        resolver.AddTrustedSearchPaths();
+        var loaded = resolver.Load(path);
+        var run = loaded.MethodDefs().Single();
+        var symbols = run.GetDebugSymbols()!;
+        Assert.Empty(symbols.SequencePoints);
+        Assert.Equal(2, symbols.LocalScopes.Count);
+        Assert.Empty(symbols.LocalScopes[0].Variables);
+        Assert.Equal(start, symbols.LocalScopes[1].StartOffset);
+        Assert.Equal(new DebugLocalVariable(0, "value"), Assert.Single(symbols.LocalScopes[1].Variables));
+        loaded.GetDebugSymbols()!.SetMethodSymbols(run, null);
+        Assert.Null(run.GetDebugSymbols());
+    }
+
+    [Fact]
+    public void InvalidLocalScopesAreRejectedWhenWritingSymbols()
+    {
+        var module = CreateModule();
+        var method = module.MethodDefs().Single();
+        var local = new ILVariable(PrimType.Int32, -1);
+        var il = new ILAssembler();
+        il.EmitLdcI4(42);
+        il.EmitStore(local);
+        il.EmitLoad(local);
+        il.Emit(ILCode.Ret);
+        method.ILBody = il.Assemble(null);
+
+        Reject([new() { Variables = [new(1, "missing")] }]);
+        Reject([new() { Variables = [new(0, "one"), new(0, "two")] }]);
+        Reject([new() { StartOffset = 1 }]); // Inside the ldc.i4.s operand.
+        Reject([new() { EndOffset = 0 }]);
+        Reject([new() { EndOffset = 3 }, new() { StartOffset = 2 }]);
+
+        void Reject(List<DebugLocalScope> scopes)
+        {
+            module.GetDebugSymbols(create: true)!.SetMethodSymbols(method, new() { LocalScopes = scopes });
+            using var pe = new MemoryStream();
+            using var pdb = new MemoryStream();
+            Assert.Throws<InvalidOperationException>(() => module.Save(pe, pdb, "invalid.dll"));
+            Assert.Equal(0, pe.Length);
+            Assert.Equal(0, pdb.Length);
+        }
+    }
+
+    [Fact]
     public void PortablePdbReadersRemainOwnedUntilResolverDisposal()
     {
         using var directory = new TemporaryDirectory();

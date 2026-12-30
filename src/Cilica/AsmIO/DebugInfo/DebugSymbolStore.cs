@@ -8,7 +8,7 @@ public partial class DebugSymbolStore(ModuleDef module) : IDisposable
 {
     public ModuleDef Module { get; } = module;
 
-    internal readonly Dictionary<MethodDef, MethodDebugSymbols> _methodSymbols = new();
+    readonly Dictionary<MethodDef, MethodDebugSymbols?> _methodSymbols = new();
     bool _disposed;
 
     protected void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
@@ -23,18 +23,16 @@ public partial class DebugSymbolStore(ModuleDef module) : IDisposable
     {
         ThrowIfDisposed();
         Ensure.That(method.Module == Module);
-        return _methodSymbols.GetValueOrDefault(method);
+        return _methodSymbols.TryGetValue(method, out var symbols) ? symbols : LoadMethodSymbols(method);
     }
+
+    internal virtual MethodDebugSymbols? LoadMethodSymbols(MethodDef method) => null;
 
     public void SetMethodSymbols(MethodDef method, MethodDebugSymbols? symbols)
     {
         ThrowIfDisposed();
-
-        if (symbols != null) {
-            _methodSymbols[method] = symbols;
-        } else {
-            _methodSymbols.Remove(method);
-        }
+        // Clearing symbols after code generation must not reload scopes for the old IL.
+        _methodSymbols[method] = symbols;
     }
 
     /// <summary> Scans for all documents associated with the current debug symbols. </summary>
@@ -44,6 +42,7 @@ public partial class DebugSymbolStore(ModuleDef module) : IDisposable
         var set = new HashSet<DebugSourceDocument>();
 
         foreach (var method in _methodSymbols.Values) {
+            if (method == null) continue;
             if (method.Document != null) {
                 set.Add(method.Document);
             }
@@ -92,22 +91,25 @@ internal partial class PortablePdbSymbolStore : DebugSymbolStore
         _provider.Dispose();
     }
 
-    public override MethodDebugSymbols? GetMethodSymbols(MethodDef method)
+    internal override MethodDebugSymbols? LoadMethodSymbols(MethodDef method)
     {
-        var symbols = base.GetMethodSymbols(method);
-        if (symbols != null || method._handle.IsNil) {
-            return symbols;
-        }
+        if (method._handle.IsNil) return null;
 
         var info = _reader.GetMethodDebugInformation(method._handle);
-        if (info.Document.IsNil && info.SequencePointsBlob.IsNil) {
+        var scopes = _reader.GetLocalScopes(method._handle);
+        if (info.Document.IsNil && info.SequencePointsBlob.IsNil && scopes.Count == 0) {
             return null;
         }
 
-        var seqPoints = new List<SequencePoint>();
+        var symbols = new MethodDebugSymbols() {
+            Document = GetDocument(info.Document),
+            StateMachineKickoffMethod =
+                method.Name == "MoveNext" && info.GetStateMachineKickoffMethod() is { IsNil: false } smkHandle
+                    ? Module._loader!.GetMethod(smkHandle) : null
+        };
 
         foreach (var sp in info.GetSequencePoints()) {
-            seqPoints.Add(new SequencePoint() {
+            symbols.SequencePoints.Add(new SequencePoint() {
                 Document = GetDocument(sp.Document)!,
                 Offset = sp.Offset,
                 StartLine = sp.StartLine,
@@ -117,13 +119,16 @@ internal partial class PortablePdbSymbolStore : DebugSymbolStore
             });
         }
 
-        symbols = new MethodDebugSymbols() {
-            Document = GetDocument(info.Document),
-            SequencePoints = seqPoints,
-            StateMachineKickoffMethod =
-                method.Name == "MoveNext" && info.GetStateMachineKickoffMethod() is { IsNil: false } smkHandle
-                    ? Module._loader!.GetMethod(smkHandle) : null
-        };
+        foreach (var scopeHandle in scopes) {
+            var scope = _reader.GetLocalScope(scopeHandle);
+            var localScope = new DebugLocalScope() { StartOffset = scope.StartOffset, EndOffset = scope.EndOffset };
+            foreach (var variableHandle in scope.GetLocalVariables()) {
+                var variable = _reader.GetLocalVariable(variableHandle);
+                localScope.Variables.Add(new(variable.Index, _reader.GetString(variable.Name), variable.Attributes));
+            }
+            symbols.LocalScopes.Add(localScope);
+        }
+
         SetMethodSymbols(method, symbols);
         return symbols;
     }
