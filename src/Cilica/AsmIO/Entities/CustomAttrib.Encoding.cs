@@ -25,33 +25,67 @@ partial class CustomAttrib
     {
         writer.WriteUInt16(checked((ushort)_namedArgs.Length));
 
-        if (_namedArgs.Length > 0) {
-            throw new NotImplementedException();
+        foreach (var arg in _namedArgs) {
+            writer.WriteByte((byte)(arg.IsField ? CustomAttributeNamedArgumentKind.Field : CustomAttributeNamedArgumentKind.Property));
+            EncodeElementType(writer, arg.Type);
+            writer.WriteSerializedString(arg.Name);
+            EncodeElement(writer, arg.Type, arg.Value);
+        }
+    }
+
+    // Named arguments and boxed values both use FieldOrPropType (II.23.3).
+    private void EncodeElementType(BlobBuilder writer, TypeDesc type)
+    {
+        if (type is ArrayType array) {
+            writer.WriteByte((byte)SerializationTypeCode.SZArray);
+            type = array.ElemType;
+        }
+
+        if (type.IsEnum) {
+            writer.WriteByte((byte)SerializationTypeCode.Enum);
+            writer.WriteSerializedString(SerializeType(type, Resolver.CoreLib));
+        } else if (type.Kind is >= TypeKind.Bool and <= TypeKind.String) {
+            writer.WriteByte((byte)type.Kind.ToSrmTypeCode());
+        } else if (type == PrimType.Object) {
+            writer.WriteByte((byte)SerializationTypeCode.TaggedObject);
+        } else if (type.IsCorelibType(typeof(Type))) {
+            writer.WriteByte((byte)SerializationTypeCode.Type);
+        } else {
+            throw new NotSupportedException($"Invalid custom attribute argument type '{type}'.");
         }
     }
 
     private void EncodeElement(BlobBuilder writer, TypeDesc type, object? value)
     {
-        if (type is ArrayType) {
+        if (type == PrimType.Object) {
+            if (value is CustomAttributeTypedArgument<TypeDesc> boxed) {
+                type = boxed.Type;
+                value = boxed.Value;
+            } else {
+                // A boxed null is represented by a null SerString.
+                type = value == null ? PrimType.String : GetBoxedType(value.GetType());
+            }
+            EncodeElementType(writer, type);
+        }
+        if (type is ArrayType arrayType) {
             if (value == null) {
                 writer.WriteInt32(-1);
                 return;
             }
-            var array = (Array)value!;
+            var array = (Array)value;
 
             writer.WriteInt32(array.Length);
-            for (int i = 0; i < array.Length; i++) {
-                EncodeElement(writer, type.ElemType!, array.GetValue(i));
+            foreach (var item in array) {
+                EncodeElement(writer, arrayType.ElemType, item);
             }
             return;
         }
-        else if (IsSystemType(type)) {
-            // string? typeName = reader.ReadSerializedString();
-            // return ParseSerializedType(_parentModule!, typeName!);
-            throw new NotImplementedException(); // SerializeType() is broken
+        if (type.IsCorelibType(typeof(Type))) {
+            writer.WriteSerializedString(value == null ? null : SerializeType((TypeDesc)value, Resolver.CoreLib));
+            return;
         }
 #pragma warning disable format
-        else switch (type.Kind) {
+        switch (type.Kind) {
             case TypeKind.Bool:   writer.WriteBoolean((bool)value!); break;
             case TypeKind.Char:   writer.WriteUInt16((char)value!); break;
             case TypeKind.SByte:  writer.WriteSByte((sbyte)value!); break;
@@ -65,16 +99,17 @@ partial class CustomAttrib
             case TypeKind.Single: writer.WriteSingle((float)value!); break;
             case TypeKind.Double: writer.WriteDouble((double)value!); break;
             case TypeKind.String: writer.WriteSerializedString((string?)value); break;
-            // Boxed value
-            case var _ when type == PrimType.Object:
-                throw new NotImplementedException();
-
             default: throw new NotSupportedException();
         }
+#pragma warning restore format
     }
 
-    private static bool IsSystemType(TypeDesc type)
+    private ModuleResolver Resolver => ((TypeDefOrSpec)Type).Module.Resolver;
+
+    private TypeDesc GetBoxedType(Type type)
     {
-        return type is TypeDef def && def == def.Module.Resolver.SysTypes.Type;
+        if (type.IsSZArray) return GetBoxedType(type.GetElementType()!).CreateArray();
+        if (type.IsAssignableTo(typeof(TypeDesc))) return Resolver.SysTypes.Type;
+        return Resolver.Import(type);
     }
 }

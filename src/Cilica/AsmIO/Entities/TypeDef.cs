@@ -25,6 +25,10 @@ public abstract class TypeDefOrSpec : TypeDesc, ModuleEntity
     public override bool IsInterface => (Attribs & TypeAttributes.Interface) != 0;
     public override bool IsClass => !IsInterface;
 
+    [MemberNotNullWhen(true, nameof(UnderlyingEnumType))]
+    public override bool IsEnum => BaseType == Module.Resolver.SysTypes.Enum;
+    public override TypeDesc? UnderlyingEnumType => IsEnum ? Fields.First(f => f.IsInstance).Type : null;
+
     public override abstract TypeDefOrSpec GetSpec(GenericContext context);
 
     public TypeSpec GetSpec(ImmutableArray<TypeDesc> genArgs)
@@ -82,11 +86,6 @@ public class TypeDef : TypeDefOrSpec
 
     [MemberNotNullWhen(true, nameof(DeclaringType))]
     public bool IsNested => (Attribs & TypeAttributes.NestedFamANDAssem) != 0;
-
-    public override TypeDesc? UnderlyingEnumType => IsEnum ? Fields.First(f => f.IsInstance).Type : null;
-
-    [MemberNotNullWhen(true, nameof(UnderlyingEnumType))]
-    public override bool IsEnum => BaseType == Module.Resolver.SysTypes.Enum;
 
     public int LayoutSize { get; set; }
     public int LayoutPack { get; set; }

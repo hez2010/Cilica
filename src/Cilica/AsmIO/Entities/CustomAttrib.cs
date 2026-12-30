@@ -5,6 +5,11 @@ using System.Reflection.Metadata;
 using PropArray = ImmutableArray<CustomAttribProp>;
 using ValueArray = ImmutableArray<object?>;
 
+/// <summary> A custom attribute with constructor arguments and named field or property assignments. </summary>
+/// <remarks>
+/// Decoded arguments represent <see cref="System.Type"/> values as <see cref="TypeDesc"/> and enums as their underlying integers.
+/// Boxed enums and boxed enum arrays use <c>CustomAttributeTypedArgument&lt;TypeDesc&gt;</c> to retain the enum type.
+/// </remarks>
 public partial class CustomAttrib
 {
     ValueArray _fixedArgs;
